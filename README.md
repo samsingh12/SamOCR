@@ -42,6 +42,12 @@ for line in ocr.read_file("page.png")[0]:
 
 The recognizer and word list are optional at run time: without `char_counts.npz` or `words.npz` the plain network output is returned.
 
+## Training data
+
+- Line detector: page images from DocLayNet (CDLA-Permissive-1.0).
+- Line recognizer: text lines from DocLayNet and FinTabNet (CDLA-Permissive-1.0), Wikipedia text (CC BY-SA 4.0) and public-domain books printed in open fonts, NIST Special Database 19, GNHK (GoodNotes, CC BY 4.0), and other public documents and handwriting collections.
+- Character counts and word list: counted from Wikipedia (CC BY-SA 4.0). Only the counts are stored, no text.
+
 ## Development
 
 ```

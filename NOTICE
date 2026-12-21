@@ -2,3 +2,6 @@ SamOCR
 Copyright 2026 The SamOCR Authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The model files were trained in part on GNHK: A Dataset for English Handwriting in the Wild
+(GoodNotes, CC BY 4.0) and on text from Wikipedia (CC BY-SA 4.0).
