@@ -31,8 +31,9 @@ class CharNgram:
         self.tables = {k: (data[f"h{k}"], data[f"c{k}"]) for k in range(1, 12) if f"h{k}" in data}
         self.order = max(self.tables)
         self.log_prob = lru_cache(400_000)(self._log_prob)
+        self.count = lru_cache(1_000_000)(self._count)
 
-    def count(self, s: str) -> int:
+    def _count(self, s: str) -> int:
         h = fnv_hash(s)
         hashes, counts = self.tables[len(s)]
         i = int(np.searchsorted(hashes, np.uint64(h)))
@@ -62,16 +63,14 @@ def beam_search(ids: np.ndarray, logps: np.ndarray, alphabet: str, lm: CharNgram
             beams = {t: (logaddexp(pb, pnb) + step_logps[0], NEG_INF, s) for t, (pb, pnb, s) in beams.items()}
             continue
         nxt: dict[str, tuple[float, float, float]] = {}
+        options = [(i, p, alphabet[i - 1] if i else "") for i, p in zip(step_ids, step_logps) if i == 0 or p >= -7]
         for prefix, (pb, pnb, score) in beams.items():
             total = logaddexp(pb, pnb)
-            for i, p in zip(step_ids, step_logps):
+            for i, p, char in options:
                 if i == 0:
                     old = nxt.get(prefix, (NEG_INF, NEG_INF, score))
                     nxt[prefix] = (logaddexp(old[0], total + p), old[1], score)
                     continue
-                if p < -7:
-                    continue
-                char = alphabet[i - 1]
                 extend = total + p
                 if prefix and prefix[-1] == char:
                     old = nxt.get(prefix, (NEG_INF, NEG_INF, score))
@@ -101,15 +100,15 @@ def align(text: str, logp: np.ndarray, alphabet: str) -> np.ndarray:
     if m > 1:
         best[1] = logp[0, labels[1]]
     back = np.zeros((steps, m), np.int8)
+    skip = np.zeros(m, bool)
+    skip[3::2] = [labels[j] != labels[j - 2] for j in range(3, m, 2)]
+    rows = logp[:, labels]
     for t in range(1, steps):
         shift1 = np.concatenate([[-np.inf], best[:-1]])
-        shift2 = np.full(m, -np.inf)
-        for j in range(3, m, 2):
-            if labels[j] != labels[j - 2]:
-                shift2[j] = best[j - 2]
+        shift2 = np.where(skip, np.concatenate([[-np.inf, -np.inf], best[:-2]])[:m], -np.inf)
         options = np.stack([best, shift1, shift2])
         back[t] = options.argmax(0)
-        best = options.max(0) + logp[t, labels]
+        best = options.max(0) + rows[t]
     j = m - 1 if m == 1 or best[m - 1] >= best[m - 2] else m - 2
     first: dict[int, int] = {}
     for t in range(steps - 1, -1, -1):

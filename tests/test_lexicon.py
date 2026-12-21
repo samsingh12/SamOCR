@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from samocr.lexicon import Lexicon, ctc_scores
+from samocr.lexicon import Lexicon, ctc_scores, word_steps
 
 
 def make_lexicon(path, words):
@@ -41,3 +41,38 @@ def test_correct_replaces_a_doubtful_word(tmp_path):
         steps.append(blank / blank.sum())
     logp = torch.log(torch.stack(steps))
     assert lex.correct("hause", logp, alphabet) == "house"
+
+
+def line_steps(text, alphabet, doubt=None):
+    index = {c: i + 1 for i, c in enumerate(alphabet)}
+    steps, positions = [], []
+    for c in text:
+        row = torch.full((len(alphabet) + 1,), 1e-4)
+        row[index[c]] = 0.6
+        if doubt and c in doubt:
+            row[index[doubt[c]]] = 0.39
+        positions.append(len(steps))
+        steps.append(row / row.sum())
+        blank = torch.full((len(alphabet) + 1,), 1e-4)
+        blank[0] = 1.0
+        steps.append(blank / blank.sum())
+    return torch.log(torch.stack(steps)), np.array(positions)
+
+
+def test_word_steps_lie_between_the_neighbouring_characters():
+    alphabet = "abcdefghijklmnopqrstuvwxyz "
+    logp, positions = line_steps("my hause is", alphabet)
+    best = logp.argmax(-1).numpy()
+    assert word_steps(positions, best, "my hause is", 3, 5, len(logp), alphabet) == (5, 16)
+    assert word_steps(positions, best, "my hause is", 0, 2, len(logp), alphabet) == (0, 4)
+    assert word_steps(positions, best, "my hause is", 9, 2, len(logp), alphabet) == (17, 22)
+
+
+def test_correct_on_each_word_steps_matches_the_whole_line(tmp_path):
+    alphabet = "abcdefghijklmnopqrstuvwxyz "
+    make_lexicon(tmp_path / "w.npz", [("house", 5000), ("table", 300), ("the", 9000), ("big", 800)])
+    lex = Lexicon(tmp_path / "w.npz")
+    text = "the big hause"
+    logp, positions = line_steps(text, alphabet, {"a": "o"})
+    assert lex.correct(text, logp, alphabet) == "the big house"
+    assert lex.correct(text, logp, alphabet, positions) == "the big house"

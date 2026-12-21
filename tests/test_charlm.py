@@ -50,3 +50,15 @@ def test_align_finds_the_first_step_of_each_character():
         [0.1, 0.1, 0.8],
     ]))
     assert list(align("ab", logp, alphabet)) == [0, 3]
+
+
+def test_align_keeps_a_blank_between_doubled_letters():
+    alphabet = "ab"
+    logp = np.log(np.array([
+        [0.1, 0.8, 0.1],
+        [0.8, 0.1, 0.1],
+        [0.1, 0.8, 0.1],
+        [0.1, 0.1, 0.8],
+        [0.1, 0.1, 0.8],
+    ]))
+    assert list(align("aab", logp, alphabet)) == [0, 2, 3]

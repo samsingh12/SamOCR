@@ -148,10 +148,11 @@ class Recognizer:
             prob, best = logits.float().softmax(-1).max(-1)
             for row, (i, b, p, n) in enumerate(zip(part, best.cpu().numpy(), prob.cpu().numpy(), steps.tolist())):
                 result = greedy_decode(b[:n], p[:n], self.alphabet)
-                if self.lm is not None and result[0] and result[1] < LM_BELOW:
-                    result = self._with_lm(logits[row, :n].float().log_softmax(-1).cpu(), result)
-                if self.lexicon is not None and result[0] and result[1] < LEXICON_BELOW:
+                if result[0] and result[1] < max(LM_BELOW if self.lm else 0, LEXICON_BELOW if self.lexicon else 0):
                     logp = logits[row, :n].float().log_softmax(-1).cpu()
-                    result = (self.lexicon.correct(result[0], logp, self.alphabet), result[1], result[2])
+                    if self.lm is not None and result[1] < LM_BELOW:
+                        result = self._with_lm(logp, result)
+                    if self.lexicon is not None and result[1] < LEXICON_BELOW:
+                        result = (self.lexicon.correct(result[0], logp, self.alphabet, result[2]), result[1], result[2])
                 results[i] = (result[0], result[1])
         return results

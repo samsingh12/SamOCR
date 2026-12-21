@@ -10,6 +10,7 @@ from torch.nn import functional as F
 FREQ_WEIGHT = 0.6
 UNSEEN = 0.02
 MAX_CANDIDATES = 400
+CACHE_SIZE = 50_000
 PUNCTUATION = ".,;:!?\"'()"
 
 
@@ -35,6 +36,15 @@ class Lexicon:
             folded = np.array([[fold(c) for c in words[j]] for j in idx], np.int32)
             hist = np.stack([(folded % 32 == v).sum(1) for v in range(32)], 1).astype(np.int8)
             self.by_length[n] = ([words[j] for j in idx], codes, folded, hist, np.log(freqs[idx]))
+        self.cache: dict[tuple[str, int], list[tuple[str, float, float]]] = {}
+
+    def near(self, word: str, max_edits: int) -> list[tuple[str, float, float]]:
+        key = (word, max_edits)
+        if key not in self.cache:
+            if len(self.cache) >= CACHE_SIZE:
+                self.cache.clear()
+            self.cache[key] = sorted(self.candidates(word, max_edits), key=lambda c: 4 * c[2] - c[1])[:MAX_CANDIDATES]
+        return self.cache[key]
 
     def candidates(self, word: str, max_edits: int) -> list[tuple[str, float, float]]:
         codes = [ord(c) for c in word]
@@ -60,25 +70,47 @@ class Lexicon:
             found += [(words[idx[j]], float(log_freq[idx[j]]), float(prev[-1][j])) for j in np.flatnonzero(prev[-1] <= max_edits)]
         return found
 
-    def correct(self, text: str, logp: torch.Tensor, alphabet: str) -> str:
-        """Replace uncertain words of three letters or more by likelier dictionary words."""
-        tokens, out, current = text.split(" "), text.split(" "), None
+    def correct(self, text: str, logp: torch.Tensor, alphabet: str, positions: np.ndarray | None = None) -> str:
+        """Replace uncertain words of three letters or more by likelier dictionary words.
+
+        With `positions` (the first step of each character of `text`), each word is scored on its own steps only."""
+        local = positions is not None and len(positions) == len(text)
+        best_steps = logp.argmax(-1).numpy() if local else None
+        tokens, out, current, start = text.split(" "), text.split(" "), None, 0
         for i, token in enumerate(tokens):
+            offset, start = start, start + len(token) + 1
             word = token.strip(PUNCTUATION)
             if len(word) < 3 or not all(c.isalpha() or c in "'-" for c in word):
                 continue
-            max_edits = 1 if len(word) < 5 else 2 if len(word) < 8 else 3
-            near = sorted(self.candidates(word, max_edits), key=lambda c: 4 * c[2] - c[1])[:MAX_CANDIDATES]
-            options = {" ".join([*tokens[:i], token.replace(word, c, 1), *tokens[i + 1:]]): (c, f) for c, f, _ in near if c != word}
-            if not options:
+            offset += token.find(word)
+            near = [c for c in self.near(word, 1 if len(word) < 5 else 2 if len(word) < 8 else 3) if c[0] != word]
+            if not near:
                 continue
-            if current is None:
-                current = ctc_scores(logp, [text], alphabet).get(text, -math.inf)
-            scores = ctc_scores(logp, list(options), alphabet)
-            best = max(((s - current + FREQ_WEIGHT * options[t][1], options[t][0]) for t, s in scores.items()), default=(-math.inf, ""))
+            if local:
+                lo, hi = word_steps(positions, best_steps, text, offset, len(word), len(logp), alphabet)
+                scores = ctc_scores(logp[lo:hi], [word] + [c for c, _, _ in near], alphabet)
+                base = scores.get(word, -math.inf)
+                options = {c: (c, f) for c, f, _ in near}
+            else:
+                options = {" ".join([*tokens[:i], token.replace(word, c, 1), *tokens[i + 1:]]): (c, f) for c, f, _ in near}
+                if current is None:
+                    current = ctc_scores(logp, [text], alphabet).get(text, -math.inf)
+                scores, base = ctc_scores(logp, list(options), alphabet), current
+            best = max(((s - base + FREQ_WEIGHT * options[t][1], options[t][0]) for t, s in scores.items() if t in options), default=(-math.inf, ""))
             if best[0] > FREQ_WEIGHT * math.log(self.freq.get(word, 0) + UNSEEN):
                 out[i] = token.replace(word, best[1], 1)
         return " ".join(out)
+
+
+def word_steps(positions: np.ndarray, best: np.ndarray, text: str, offset: int, length: int, steps: int, alphabet: str) -> tuple[int, int]:
+    """The steps between the character before a word and the character after it."""
+    lo = 0
+    if offset:
+        lo, previous = int(positions[offset - 1]) + 1, alphabet.index(text[offset - 1]) + 1
+        while lo < positions[offset] and best[lo] == previous:
+            lo += 1
+    end = offset + length
+    return lo, int(positions[end]) if end < len(text) else steps
 
 
 def ctc_scores(logp: torch.Tensor, texts: list[str], alphabet: str) -> dict[str, float]:
