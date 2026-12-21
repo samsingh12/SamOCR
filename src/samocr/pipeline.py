@@ -8,6 +8,7 @@ from PIL import Image
 
 from samocr.detector import Box, LineDetector, detect
 from samocr.models import model_dir
+from samocr.order import reading_order
 from samocr.recognizer import Recognizer
 
 PDF_DPI = 200
@@ -20,6 +21,7 @@ class Line:
     text: str
     box: Box
     confidence: float
+    row: int = 0
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -71,7 +73,8 @@ class OCR:
                 boxes.append(box)
         if not crops:
             return []
-        return [Line(text, box, conf) for (text, conf), box in zip(self.recognizer.recognize(crops), boxes)]
+        read = self.recognizer.recognize(crops)
+        return [Line(read[i][0], boxes[i], read[i][1], r) for r, group in enumerate(reading_order(boxes, page.shape[1])) for i in group]
 
     def read_file(self, path: str | Path, dpi: float | None = None, pages: list[int] | None = None) -> list[list[Line]]:
         """Read an image file or the pages of a PDF (`pages` counts from 1)."""

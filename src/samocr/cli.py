@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import sys
 
@@ -29,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--models", help="folder with detector.pt, recognizer.pt, char_counts.npz and words.npz")
     parser.add_argument("--device", default="cpu")
     args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
 
     ocr = OCR(args.models, args.device)
     pages = parse_pages(args.pages)
@@ -39,7 +42,8 @@ def main(argv: list[str] | None = None) -> int:
             output.append({"file": name, "pages": [[line.to_dict() for line in page] for page in result]})
         else:
             for page in result:
-                sys.stdout.write("\n".join(line.text for line in page if line.text) + "\n\n")
+                rows = itertools.groupby((line for line in page if line.text), key=lambda line: line.row)
+                sys.stdout.write("\n".join(" ".join(line.text for line in row) for _, row in rows) + "\n\n")
     if args.json:
         json.dump(output, sys.stdout, ensure_ascii=False, indent=1)
         sys.stdout.write("\n")

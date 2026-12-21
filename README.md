@@ -33,7 +33,9 @@ for line in ocr.read_file("page.png")[0]:
     print(line.text, line.box, line.confidence)
 ```
 
-`OCR.read(image, dpi)` takes a grayscale or colour image as a NumPy array or PIL image. Boxes are in pixels of the input image, `(x0, y0, x1, y1)`, sorted top to bottom.
+`OCR.read(image, dpi)` takes a grayscale or colour image as a NumPy array or PIL image. Boxes are in pixels of the input image, `(x0, y0, x1, y1)`.
+
+Lines come back in reading order. Pieces of text at the same height, such as the cells of a table row, share a `row` number and are read left to right, even when they sit a few pixels higher or lower or the line slopes. Where long lines stand in columns, each column is read before the next. The plain text output prints one row per line.
 
 ## Models
 

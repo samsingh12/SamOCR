@@ -29,7 +29,7 @@ def test_ocr_reads_an_image_file(model_folder, tmp_path):
     pages = OCR(model_folder).read_file(tmp_path / "page.png")
     assert len(pages) == 1
     for line in pages[0]:
-        assert set(line.to_dict()) == {"text", "box", "confidence"}
+        assert set(line.to_dict()) == {"text", "box", "confidence", "row"}
 
 
 def test_parse_pages():
