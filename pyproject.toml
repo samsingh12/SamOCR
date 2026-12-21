@@ -10,10 +10,19 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "pillow>=9", "torch>=2.1"]
+keywords = ["ocr", "text recognition", "handwriting", "pdf", "document"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = ["numpy>=1.24", "pillow>=9", "torch>=2.1", "pypdfium2>=4"]
+
+[project.urls]
+Homepage = "https://github.com/samsingh12/SamOCR"
+Issues = "https://github.com/samsingh12/SamOCR/issues"
 
 [project.optional-dependencies]
-pdf = ["pypdfium2>=4"]
 test = ["pytest>=7"]
 
 [project.scripts]

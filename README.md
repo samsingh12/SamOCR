@@ -5,9 +5,7 @@ Text recognition for scanned pages, photos of documents and PDFs. A small convol
 ## Install
 
 ```
-git clone https://github.com/samsingh12/SamOCR
-cd SamOCR
-pip install ".[pdf]"
+pip install samocr
 ```
 
 On a machine without a GPU, install the CPU build of PyTorch first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
@@ -51,7 +49,9 @@ The recognizer and word list are optional at run time: without `char_counts.npz`
 ## Development
 
 ```
-pip install -e ".[test,pdf]"
+git clone https://github.com/samsingh12/SamOCR
+cd SamOCR
+pip install -e ".[test]"
 pytest -q
 ```
 
