@@ -16,6 +16,10 @@ GitHub runs the tests again after every push (the "tests" check on the repositor
 
 The tag starts the "publish" workflow: GitHub runs the tests, builds the package and uploads it to PyPI, so `pip install samocr` gets the new version a few minutes later. The tag must match `__version__`, and a version number can be uploaded only once.
 
+## The diagram
+
+The README shows `docs/architecture.svg` through a link ending in `?v=N`. GitHub keeps images in a cache, so raise N whenever the picture changes.
+
 ## New model files
 
 Model files are not stored in the repository. Each set is attached to a GitHub release named `models-vN`, and the package downloads it on first use and checks it against `src/samocr/models.json`.

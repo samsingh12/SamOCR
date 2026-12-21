@@ -4,7 +4,7 @@ Text recognition for scanned pages, photos of documents and PDFs. A small convol
 
 ## How it works
 
-![How SamOCR reads a page](https://raw.githubusercontent.com/samsingh12/SamOCR/main/docs/architecture.svg)
+![How SamOCR reads a page](https://raw.githubusercontent.com/samsingh12/SamOCR/main/docs/architecture.svg?v=2)
 
 The line detector finds every text line on the page, and the recognizer reads each one. Lines the recognizer is unsure of are checked again against letter-sequence counts and a word list.
 
