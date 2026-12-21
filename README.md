@@ -8,6 +8,24 @@ Text recognition for scanned pages, photos of documents and PDFs. A small convol
 
 The line detector finds every text line on the page, and the recognizer reads each one. Lines the recognizer is unsure of are checked again against letter-sequence counts and a word list.
 
+## Accuracy and speed
+
+Compared with RapidOCR (PP-OCRv6 small, ONNX Runtime) and Tesseract 5.5.6 (page mode 3, English) on 290 pages of the DocLayNet test set (reports, manuals, articles, laws, patents and tenders). Each page is read three ways: clean at 150 dpi, a good scan at 200 dpi, and a poor scan at 120 dpi with blur, noise, JPEG loss and a slight tilt. Accuracy is word F1 against the words stored in each PDF; formulas and words the PDF holds but does not show count against every tool, so no tool can reach 100.
+
+| Word F1 | Clean | Good scan | Poor scan |
+|---|---|---|---|
+| SamOCR | **94.8** | **94.9** | **89.4** |
+| RapidOCR | 92.8 | 93.2 | 83.1 |
+| Tesseract | 91.8 | 91.8 | 74.8 |
+
+Speed: mean seconds per page on one core of a Ryzen 7 5800X3D with one thread, the three tools taking turns on the first 50 of those pages.
+
+| Seconds per page | Clean | Good scan | Poor scan |
+|---|---|---|---|
+| SamOCR | 3.2 | 3.2 | 6.3 |
+| RapidOCR | 4.5 | 4.8 | 3.3 |
+| Tesseract | **0.5** | **0.6** | **0.4** |
+
 ## Install
 
 ```
