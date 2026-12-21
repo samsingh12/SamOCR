@@ -6,7 +6,7 @@ Text recognition for scanned pages, photos of documents and PDFs. A small convol
 
 ![How SamOCR reads a page](https://raw.githubusercontent.com/samsingh12/SamOCR/main/docs/architecture.svg)
 
-The line detector marks the middle band of every text line and estimates its height, so each connected region of its output becomes one line box. The recognizer reads each cropped line as a sequence of character scores, and CTC decoding turns them into text. Lines the network is unsure of are searched again with character n-gram counts and checked against a word list.
+The line detector finds every text line on the page, and the recognizer reads each one. Lines the recognizer is unsure of are checked again against letter-sequence counts and a word list.
 
 ## Install
 
