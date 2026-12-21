@@ -2,6 +2,12 @@
 
 Text recognition for scanned pages, photos of documents and PDFs. A small convolutional network finds the text lines, and a CTC transformer reads each line. An optional character n-gram model and word list correct lines the network is unsure of. Printed and handwritten text are both supported.
 
+## How it works
+
+![How SamOCR reads a page](https://raw.githubusercontent.com/samsingh12/SamOCR/main/docs/architecture.svg)
+
+The line detector marks the middle band of every text line and estimates its height, so each connected region of its output becomes one line box. The recognizer reads each cropped line as a sequence of character scores, and CTC decoding turns them into text. Lines the network is unsure of are searched again with character n-gram counts and checked against a word list.
+
 ## Install
 
 ```
