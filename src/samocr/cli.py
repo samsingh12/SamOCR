@@ -1,0 +1,50 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from samocr.pipeline import OCR
+
+
+def parse_pages(spec: str | None) -> list[int] | None:
+    if not spec:
+        return None
+    pages: list[int] = []
+    for part in spec.split(","):
+        if "-" in part:
+            a, b = part.split("-", 1)
+            pages.extend(range(int(a), int(b) + 1))
+        elif part.strip():
+            pages.append(int(part))
+    return pages
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="samocr", description="Read text from scanned pages, photos of documents and PDFs.")
+    parser.add_argument("files", nargs="+", help="image files or PDFs")
+    parser.add_argument("--dpi", type=float, help="resolution of the input (images: taken from the file, else 300; PDFs: rendered at 200)")
+    parser.add_argument("--pages", help="pages to read, e.g. 1,3-5")
+    parser.add_argument("--json", action="store_true", help="print lines with boxes and confidences as JSON")
+    parser.add_argument("--models", help="folder with detector.pt, recognizer.pt, char_counts.npz and words.npz")
+    parser.add_argument("--device", default="cpu")
+    args = parser.parse_args(argv)
+
+    ocr = OCR(args.models, args.device)
+    pages = parse_pages(args.pages)
+    output = []
+    for name in args.files:
+        result = ocr.read_file(name, args.dpi, pages)
+        if args.json:
+            output.append({"file": name, "pages": [[line.to_dict() for line in page] for page in result]})
+        else:
+            for page in result:
+                sys.stdout.write("\n".join(line.text for line in page if line.text) + "\n\n")
+    if args.json:
+        json.dump(output, sys.stdout, ensure_ascii=False, indent=1)
+        sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

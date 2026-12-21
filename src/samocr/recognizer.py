@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+from torch import nn
+from torch.nn import functional as F
+
+from samocr.charlm import CharNgram, align, beam_search
+from samocr.lexicon import Lexicon
+
+HEIGHT = 40
+STRIDE = 4
+LM_BELOW = 0.95
+LEXICON_BELOW = 0.97
+LM_TOP_K = 10
+
+
+class ConvBlock(nn.Module):
+    def __init__(self, channels: int):
+        super().__init__()
+        self.branch = nn.Sequential(
+            nn.Conv2d(channels, channels, 3, padding=1, bias=False), nn.BatchNorm2d(channels), nn.GELU(),
+            nn.Conv2d(channels, channels, 3, padding=1, bias=False), nn.BatchNorm2d(channels),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x + self.branch(x)
+
+
+def rotate(t: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    a, b = t.chunk(2, -1)
+    return torch.cat([a * cos - b * sin, a * sin + b * cos], -1)
+
+
+class TransformerLayer(nn.Module):
+    def __init__(self, dim: int, heads: int, dropout: float):
+        super().__init__()
+        self.heads = heads
+        self.dropout = dropout
+        self.norm1 = nn.LayerNorm(dim)
+        self.norm2 = nn.LayerNorm(dim)
+        self.qkv = nn.Linear(dim, 3 * dim)
+        self.attn_out = nn.Linear(dim, dim)
+        self.local = nn.Conv1d(dim, dim, 7, padding=3, groups=dim)
+        self.mlp = nn.Sequential(nn.Linear(dim, 4 * dim), nn.GELU(), nn.Dropout(dropout), nn.Linear(4 * dim, dim))
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor]) -> torch.Tensor:
+        b, n, d = x.shape
+        q, k, v = self.qkv(self.norm1(x)).view(b, n, 3, self.heads, -1).permute(2, 0, 3, 1, 4)
+        cos, sin = rope
+        y = F.scaled_dot_product_attention(
+            rotate(q, cos, sin), rotate(k, cos, sin), v,
+            attn_mask=mask[:, None, None, :],
+            dropout_p=self.dropout if self.training else 0.0,
+        )
+        x = x + self.attn_out(y.transpose(1, 2).reshape(b, n, d))
+        x = x + self.local((x * mask[..., None]).transpose(1, 2)).transpose(1, 2)
+        return x + self.mlp(self.norm2(x))
+
+
+class LineRecognizer(nn.Module):
+    def __init__(self, num_classes: int, dim: int = 320, depth: int = 6, heads: int = 5, dropout: float = 0.1):
+        super().__init__()
+        self.config = {"num_classes": num_classes, "dim": dim, "depth": depth, "heads": heads, "dropout": dropout}
+        self.stem = nn.Sequential(
+            nn.Conv2d(1, 32, 3, 2, 1), nn.GELU(), ConvBlock(32),
+            nn.Conv2d(32, 96, 3, 2, 1), ConvBlock(96), ConvBlock(96),
+            nn.Conv2d(96, 192, 3, (2, 1), 1), ConvBlock(192),
+        )
+        self.embed = nn.Linear(192 * (HEIGHT // 8), dim)
+        self.layers = nn.ModuleList(TransformerLayer(dim, heads, dropout) for _ in range(depth))
+        self.norm = nn.LayerNorm(dim)
+        self.classifier = nn.Linear(dim, num_classes + 1)
+
+    def forward(self, x: torch.Tensor, widths: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        h = self.stem(x)
+        h = self.embed(h.permute(0, 3, 1, 2).flatten(2))
+        n = h.shape[1]
+        steps = ((widths + STRIDE - 1) // STRIDE).clamp(max=n)
+        mask = torch.arange(n, device=x.device)[None] < steps[:, None]
+        half = self.config["dim"] // self.config["heads"] // 2
+        angle = torch.arange(n, device=x.device)[:, None] / 10000 ** (torch.arange(half, device=x.device) / half)
+        rope = (angle.cos().to(h.dtype), angle.sin().to(h.dtype))
+        for layer in self.layers:
+            h = layer(h, mask, rope)
+        return self.classifier(self.norm(h)), steps
+
+
+def to_batch(images: list[np.ndarray]) -> tuple[torch.Tensor, torch.Tensor]:
+    rows = []
+    for array in images:
+        image = Image.fromarray(array).convert("L")
+        image = image.resize((max(STRIDE * 2, round(image.width * HEIGHT / image.height)), HEIGHT), Image.BILINEAR)
+        ink = 1 - np.asarray(image, np.float32) / 255
+        rows.append(1 - ink if np.median(ink) > 0.55 else ink)
+    width = max(r.shape[1] for r in rows)
+    width += -width % 16
+    batch = np.zeros((len(rows), 1, HEIGHT, width), np.float32)
+    for i, r in enumerate(rows):
+        batch[i, 0, :, :r.shape[1]] = r
+    return torch.from_numpy(batch), torch.tensor([r.shape[1] for r in rows])
+
+
+def greedy_decode(best: np.ndarray, prob: np.ndarray, alphabet: str) -> tuple[str, float, np.ndarray]:
+    keep = (best != 0) & (best != np.concatenate([[0], best[:-1]]))
+    text = "".join(alphabet[i - 1] for i in best[keep])
+    confidence = float(prob[keep].mean()) if keep.any() else 0.0
+    return text, confidence, np.where(keep)[0]
+
+
+class Recognizer:
+    """Reads cropped text-line images with a CTC model, an optional character n-gram model and an optional word list."""
+
+    def __init__(self, path: str | Path, char_counts: str | Path | None = None, lexicon: str | Path | None = None,
+                 device: str = "cpu", batch_size: int = 16):
+        checkpoint = torch.load(path, map_location=device, weights_only=True)
+        self.alphabet: str = checkpoint["alphabet"]
+        self.model = LineRecognizer(**checkpoint["config"])
+        self.model.load_state_dict({k: v.float() if v.is_floating_point() else v for k, v in checkpoint["state_dict"].items()})
+        self.model.to(device).eval()
+        self.device = device
+        self.batch_size = batch_size
+        self.lm = CharNgram(char_counts) if char_counts and Path(char_counts).exists() else None
+        self.lexicon = Lexicon(lexicon) if lexicon and Path(lexicon).exists() else None
+
+    def _with_lm(self, logp: torch.Tensor, plain: tuple[str, float, np.ndarray]) -> tuple[str, float, np.ndarray]:
+        top, ids = logp.topk(min(LM_TOP_K, logp.shape[1]), -1)
+        text = beam_search(ids.numpy(), top.numpy(), self.alphabet, self.lm)
+        if not text.strip() or text == plain[0]:
+            return plain
+        full = logp.numpy()
+        positions = align(text, full, self.alphabet)
+        confidence = float(np.exp([full[t, self.alphabet.index(c) + 1] for t, c in zip(positions, text)]).mean())
+        return text, confidence, positions
+
+    @torch.no_grad()
+    def recognize(self, images: list[np.ndarray]) -> list[tuple[str, float]]:
+        """Return (text, confidence) for each grayscale line image."""
+        order = sorted(range(len(images)), key=lambda i: images[i].shape[1] / images[i].shape[0])
+        results: list[tuple[str, float]] = [("", 0.0)] * len(images)
+        for start in range(0, len(order), self.batch_size):
+            part = order[start:start + self.batch_size]
+            x, widths = to_batch([images[i] for i in part])
+            logits, steps = self.model(x.to(self.device), widths.to(self.device))
+            prob, best = logits.float().softmax(-1).max(-1)
+            for row, (i, b, p, n) in enumerate(zip(part, best.cpu().numpy(), prob.cpu().numpy(), steps.tolist())):
+                result = greedy_decode(b[:n], p[:n], self.alphabet)
+                if self.lm is not None and result[0] and result[1] < LM_BELOW:
+                    result = self._with_lm(logits[row, :n].float().log_softmax(-1).cpu(), result)
+                if self.lexicon is not None and result[0] and result[1] < LEXICON_BELOW:
+                    logp = logits[row, :n].float().log_softmax(-1).cpu()
+                    result = (self.lexicon.correct(result[0], logp, self.alphabet), result[1], result[2])
+                results[i] = (result[0], result[1])
+        return results

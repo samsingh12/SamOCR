@@ -1,0 +1,56 @@
+# SamOCR
+
+Text recognition for scanned pages, photos of documents and PDFs. A small convolutional network finds the text lines, and a CTC transformer reads each line. An optional character n-gram model and word list correct lines the network is unsure of. Printed and handwritten text are both supported.
+
+## Install
+
+```
+git clone https://github.com/samsingh12/SamOCR
+cd SamOCR
+pip install ".[pdf]"
+```
+
+On a machine without a GPU, install the CPU build of PyTorch first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+
+The model files (about 76 MB) are downloaded on first use into `~/.cache/samocr` and checked against `src/samocr/models.json`. To use files you already have, set `SAMOCR_MODELS` to their folder.
+
+## Use
+
+```
+samocr page.png
+samocr scan.pdf --pages 1-3 --json
+```
+
+```python
+from samocr import OCR
+
+ocr = OCR()
+for line in ocr.read_file("page.png")[0]:
+    print(line.text, line.box, line.confidence)
+```
+
+`OCR.read(image, dpi)` takes a grayscale or colour image as a NumPy array or PIL image. Boxes are in pixels of the input image, `(x0, y0, x1, y1)`, sorted top to bottom.
+
+## Models
+
+| file | what it is | size |
+|---|---|---|
+| `detector.pt` | line detector, 1.5 M parameters | 3.1 MB |
+| `recognizer.pt` | line recognizer, 9.0 M parameters | 18.1 MB |
+| `char_counts.npz` | character n-gram counts | 52.7 MB |
+| `words.npz` | word list with frequencies | 1.7 MB |
+
+The recognizer and word list are optional at run time: without `char_counts.npz` or `words.npz` the plain network output is returned.
+
+## Development
+
+```
+pip install -e ".[test,pdf]"
+pytest -q
+```
+
+See `UPDATING.md` for how changes and new model files are published.
+
+## License
+
+Apache License 2.0. See `LICENSE` and `NOTICE`.

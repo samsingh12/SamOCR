@@ -1,0 +1,26 @@
+# Updating the project
+
+## Code changes
+
+1. Make the change and run the tests: `pytest -q`
+2. Commit it: `git add -A` then `git commit -m "Short description of the change"`
+3. Upload it: `git push`
+
+GitHub runs the tests again after every push (the "tests" check on the repository page).
+
+## A new version number
+
+1. Raise `__version__` in `src/samocr/__init__.py` and add a section to `CHANGELOG.md`.
+2. Commit and push as above.
+3. Tag it: `git tag v0.2.0` then `git push --tags`.
+
+## New model files
+
+Model files are not stored in the repository. Each set is attached to a GitHub release named `models-vN`, and the package downloads it on first use and checks it against `src/samocr/models.json`.
+
+1. Put the four new files (`detector.pt`, `recognizer.pt`, `char_counts.npz`, `words.npz`) in a folder and write their checksums into `src/samocr/models.json`.
+2. Raise `MODEL_VERSION` in `src/samocr/models.py` (for example to `models-v2`).
+3. On GitHub: Releases, Draft a new release, tag `models-v2`, attach the four files, Publish.
+4. Commit and push `models.json` and `models.py`.
+
+Until the release exists, set `SAMOCR_MODELS` to the local folder to use the new files.

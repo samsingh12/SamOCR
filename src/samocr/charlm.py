@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import math
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+MASK = (1 << 64) - 1
+PRIME = 1099511628211
+LM_WEIGHT = 0.3
+CHAR_BONUS = 1.0
+BEAM_WIDTH = 8
+PRIOR = 6.0
+NEG_INF = -math.inf
+
+
+def fnv_hash(s: str) -> int:
+    h = 0
+    for c in s:
+        h = (h * PRIME + ord(c) + 1) & MASK
+    return h
+
+
+class CharNgram:
+    """Character n-gram counts stored as sorted 64-bit hashes, with interpolated log probabilities."""
+
+    def __init__(self, path: str | Path):
+        data = np.load(path)
+        self.total = int(data["n"])
+        self.tables = {k: (data[f"h{k}"], data[f"c{k}"]) for k in range(1, 12) if f"h{k}" in data}
+        self.order = max(self.tables)
+        self.log_prob = lru_cache(400_000)(self._log_prob)
+
+    def count(self, s: str) -> int:
+        h = fnv_hash(s)
+        hashes, counts = self.tables[len(s)]
+        i = int(np.searchsorted(hashes, np.uint64(h)))
+        return int(counts[i]) if i < len(hashes) and int(hashes[i]) == h else 0
+
+    def _log_prob(self, context: str, char: str) -> float:
+        p = (self.count(char) + 0.5) / (self.total + 5000)
+        for k in range(1, self.order):
+            seen = self.count(context[-k:]) if len(context) >= k else 0
+            if not seen:
+                break
+            p = (self.count(context[-k:] + char) + PRIOR * p) / (seen + PRIOR)
+        return math.log(p)
+
+
+def logaddexp(a: float, b: float) -> float:
+    if a < b:
+        a, b = b, a
+    return a if b == NEG_INF else a + math.log1p(math.exp(b - a))
+
+
+def beam_search(ids: np.ndarray, logps: np.ndarray, alphabet: str, lm: CharNgram) -> str:
+    """CTC prefix beam search over each step's top classes (0 is blank), scored with the character n-gram model."""
+    beams: dict[str, tuple[float, float, float]] = {"": (0.0, NEG_INF, 0.0)}
+    for step_ids, step_logps in zip(ids.tolist(), logps.tolist()):
+        if step_ids[0] == 0 and step_logps[0] > -0.0005:
+            beams = {t: (logaddexp(pb, pnb) + step_logps[0], NEG_INF, s) for t, (pb, pnb, s) in beams.items()}
+            continue
+        nxt: dict[str, tuple[float, float, float]] = {}
+        for prefix, (pb, pnb, score) in beams.items():
+            total = logaddexp(pb, pnb)
+            for i, p in zip(step_ids, step_logps):
+                if i == 0:
+                    old = nxt.get(prefix, (NEG_INF, NEG_INF, score))
+                    nxt[prefix] = (logaddexp(old[0], total + p), old[1], score)
+                    continue
+                if p < -7:
+                    continue
+                char = alphabet[i - 1]
+                extend = total + p
+                if prefix and prefix[-1] == char:
+                    old = nxt.get(prefix, (NEG_INF, NEG_INF, score))
+                    nxt[prefix] = (old[0], logaddexp(old[1], pnb + p), score)
+                    extend = pb + p
+                if extend > NEG_INF:
+                    longer = prefix + char
+                    old = nxt.get(longer)
+                    if old is None:
+                        context = (" " + prefix)[1 - lm.order:]
+                        old = (NEG_INF, NEG_INF, score + LM_WEIGHT * lm.log_prob(context, char) + CHAR_BONUS)
+                    nxt[longer] = (old[0], logaddexp(old[1], extend), old[2])
+        ranked = sorted(nxt.items(), key=lambda item: -(logaddexp(item[1][0], item[1][1]) + item[1][2]))
+        beams = dict(ranked[:BEAM_WIDTH])
+    return max(beams.items(), key=lambda item: logaddexp(item[1][0], item[1][1]) + item[1][2])[0]
+
+
+def align(text: str, logp: np.ndarray, alphabet: str) -> np.ndarray:
+    """Viterbi alignment of `text` to CTC log probabilities; returns the first step of each character."""
+    steps = len(logp)
+    labels = [0]
+    for c in text:
+        labels += [alphabet.index(c) + 1, 0]
+    m = len(labels)
+    best = np.full(m, -np.inf)
+    best[0] = logp[0, 0]
+    if m > 1:
+        best[1] = logp[0, labels[1]]
+    back = np.zeros((steps, m), np.int8)
+    for t in range(1, steps):
+        shift1 = np.concatenate([[-np.inf], best[:-1]])
+        shift2 = np.full(m, -np.inf)
+        for j in range(3, m, 2):
+            if labels[j] != labels[j - 2]:
+                shift2[j] = best[j - 2]
+        options = np.stack([best, shift1, shift2])
+        back[t] = options.argmax(0)
+        best = options.max(0) + logp[t, labels]
+    j = m - 1 if m == 1 or best[m - 1] >= best[m - 2] else m - 2
+    first: dict[int, int] = {}
+    for t in range(steps - 1, -1, -1):
+        if j % 2:
+            first[j // 2] = t
+        j -= int(back[t, j])
+    return np.array([first.get(k, 0) for k in range(len(text))], int)
