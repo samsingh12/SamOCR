@@ -12,7 +12,7 @@ pip install ".[pdf]"
 
 On a machine without a GPU, install the CPU build of PyTorch first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
-The model files (about 76 MB) are downloaded on first use into `~/.cache/samocr` and checked against `src/samocr/models.json`. To use files you already have, set `SAMOCR_MODELS` to their folder.
+The model files (about 75 MB) are downloaded on first use into `~/.cache/samocr` and checked against `src/samocr/models.json`. To use files you already have, set `SAMOCR_MODELS` to their folder.
 
 ## Use
 
@@ -35,7 +35,7 @@ for line in ocr.read_file("page.png")[0]:
 
 | file | what it is | size |
 |---|---|---|
-| `detector.pt` | line detector, 1.5 M parameters | 3.1 MB |
+| `detector.pt` | line detector, 1.4 M parameters | 2.8 MB |
 | `recognizer.pt` | line recognizer, 9.0 M parameters | 18.1 MB |
 | `char_counts.npz` | character n-gram counts | 52.7 MB |
 | `words.npz` | word list with frequencies | 1.7 MB |
