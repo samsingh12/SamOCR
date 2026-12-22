@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from samocr.detector import LineDetector, components, detect, lines_from_maps, score_maps
+from samocr.detector import LineDetector, components, detect, lines_from_maps, score_maps, tilt_from_maps
 
 
 def test_components_join_diagonal_neighbours():
@@ -70,3 +70,18 @@ def test_boxes_keep_their_place_when_the_page_is_not_resized():
     page = np.full((640, 480), 255, np.uint8)
     for scale in (2.0, 2.03):
         assert score_maps(model, page, scale)[2] == 1.0
+
+
+def test_tilt_needs_enough_line_evidence():
+    scores = np.zeros((200, 400), np.float32)
+
+    def band(x0: int, x1: int, y: int) -> None:
+        for x in range(x0, x1):
+            top = round(y + 0.1 * (x - x0))
+            scores[top:top + 2, x] = 1
+
+    band(20, 120, 30)
+    assert tilt_from_maps(scores) == 0.0
+    for y in (60, 90, 120):
+        band(20, 380, y)
+    assert abs(tilt_from_maps(scores) - np.degrees(np.arctan(0.1))) < 0.5

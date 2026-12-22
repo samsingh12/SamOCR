@@ -19,11 +19,18 @@ from samocr.words import spans as word_spans
 PDF_DPI = 200
 PAGE_LENGTH = 11
 TEXT_HEIGHT = 20
+LARGE_TEXT_HEIGHT = 44
 HEIGHT_RANGE = (10, 45)
 MARGIN = 0.25
 MIN_TILT = 1.0
 TURNS = 4
+UNSURE_BELOW = 0.4
+SURE_WORD = 0.99
+FOLIO_EDGE = 0.1
+FOLIO_LENGTH = 6
 SIGNS = (tick_boxes.TICKED, tick_boxes.EMPTY)
+KEEP_FIRST = True
+OVERLAP = 0.2
 
 Point = tuple[float, float]
 
@@ -68,6 +75,13 @@ def along(box: Box, slope: float, u: float, v: float) -> Point:
     w, h = (x1 - x0) * length + 2 * margin, y1 - y0 + 2 * margin
     t = margin + v * (y1 - y0)
     return (c * u - s * t + (x0 + x1) / 2 - c * w / 2 + s * h / 2, s * u + c * t + (y0 + y1) / 2 - s * w / 2 - c * h / 2)
+
+
+def overlaps(a: Box, b: Box) -> bool:
+    """Whether two boxes share more than OVERLAP of the smaller one's area."""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return w > 0 and h > 0 and w * h > OVERLAP * smaller
 
 
 def polygon_box(polygon: list[Point], shape: tuple[int, ...]) -> Box:
@@ -131,6 +145,16 @@ class Line:
         return d
 
 
+def unsure(line: Line, height: int) -> bool:
+    """A line read with little confidence and no sure word, most often marks or picture texture read as letters; short numbers near
+    the top or bottom edge are kept as page numbers."""
+    if line.confidence >= UNSURE_BELOW or any(word.confidence >= SURE_WORD for word in line.words):
+        return False
+    _, y0, _, y1 = line.box
+    folio = (y1 < FOLIO_EDGE * height or y0 > (1 - FOLIO_EDGE) * height) and len(line.text) <= FOLIO_LENGTH
+    return not (folio and any(c.isdigit() for c in line.text))
+
+
 def to_gray(image: np.ndarray | Image.Image) -> np.ndarray:
     if isinstance(image, Image.Image):
         image = np.asarray(ImageOps.exif_transpose(image).convert("L"))
@@ -183,11 +207,12 @@ def mark_boxes(texts: list[str], boxes: list[Box], squares: list[dict]) -> tuple
 class OCR:
     """Line detection and recognition for page images and PDFs."""
 
-    def __init__(self, models: str | Path | None = None, device: str = "cpu", tick_boxes: bool = True):
-        self.options = {"models": models, "device": device, "tick_boxes": tick_boxes}
+    def __init__(self, models: str | Path | None = None, device: str = "cpu", tick_boxes: bool = True, keep_unsure: bool = False):
+        self.options = {"models": models, "device": device, "tick_boxes": tick_boxes, "keep_unsure": keep_unsure}
         root = Path(models) if models else model_dir()
         self.detector = LineDetector.from_file(root / "detector.pt", device)
         self.tick_boxes = tick_boxes
+        self.keep_unsure = keep_unsure
         self.recognizer = Recognizer(root / "recognizer.pt", root / "char_counts.npz", root / "words.npz", device)
 
     def read(self, image: np.ndarray | Image.Image, dpi: float | None = None) -> list[Line]:
@@ -195,9 +220,10 @@ class OCR:
         original = page = to_gray(image)
         scale = (dpi or max(page.shape) / PAGE_LENGTH) / 72
         scores, heights, factor = score_maps(self.detector, page, scale)
-        height = text_height(scores, heights)
+        height, first = text_height(scores, heights), None
         if height and not HEIGHT_RANGE[0] <= height <= HEIGHT_RANGE[1]:
-            scale *= height / TEXT_HEIGHT
+            first = scores, heights, factor
+            scale *= height / (TEXT_HEIGHT if height < HEIGHT_RANGE[0] else LARGE_TEXT_HEIGHT)
             scores, heights, factor = score_maps(self.detector, page, scale)
         angle = 0.0
         for _ in range(TURNS):
@@ -207,8 +233,13 @@ class OCR:
             angle += tilt
             page = turn(original, angle)
             scores, heights, factor = score_maps(self.detector, page, scale)
+        found = boxes_from_maps(scores, heights, factor, page)
+        if first is not None and not angle and KEEP_FIRST:
+            taken = [box for box, _ in found]
+            found += [(box, slope) for box, slope in boxes_from_maps(*first, page)
+                      if HEIGHT_RANGE[0] <= (box[3] - box[1]) * first[2] <= HEIGHT_RANGE[1] and not any(overlaps(box, other) for other in taken)]
         crops, boxes, slopes = [], [], []
-        for box, slope in boxes_from_maps(scores, heights, factor, page):
+        for box, slope in found:
             crop = crop_line(page, box, slope)
             if crop is not None:
                 crops.append(crop)
@@ -232,7 +263,7 @@ class OCR:
                 box = polygon_box(polygon, original.shape) if angle or slopes[i] else boxes[i]
                 words = [Word(w, polygon_box(p, original.shape), c, p) for w, p, c in found]
                 lines.append(Line(texts[i], box, read[i][1], r, polygon, words))
-        return lines
+        return lines if self.keep_unsure else [line for line in lines if not unsure(line, original.shape[0])]
 
     def read_files(self, paths: list[str | Path], dpi: float | None = None, pages: list[int] | None = None,
                    cores: int | None = None) -> list[list[list[Line]]]:

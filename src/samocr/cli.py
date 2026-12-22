@@ -31,12 +31,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--cores", type=int, help="cores to use: that many pages or images are read at the same time, each in its own process "
                         "(default: one page at a time with PyTorch's own number of threads)")
+    parser.add_argument("--keep-unsure", action="store_true", help="keep lines read with little confidence and no sure word "
+                        "(by default they are left out: most are marks or picture texture read as letters)")
     parser.add_argument("--no-boxes", action="store_true", help="do not look for tick boxes (by default each is written as \u2611 or \u2610)")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
-    ocr = OCR(args.models, args.device, tick_boxes=not args.no_boxes)
+    ocr = OCR(args.models, args.device, tick_boxes=not args.no_boxes, keep_unsure=args.keep_unsure)
     pages = parse_pages(args.pages)
     output = []
     if args.cores:

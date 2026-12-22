@@ -15,6 +15,7 @@ THRESHOLD = 0.5
 MIN_AREA = 3
 STRIDE = 4
 TILT_SPAN = 6
+TILT_EVIDENCE = 0.55
 DRIFT = 0.3
 
 Box = tuple[float, float, float, float]
@@ -153,11 +154,14 @@ def lines_from_maps(scores: np.ndarray, heights: np.ndarray, threshold: float = 
 
 
 def tilt_from_maps(scores: np.ndarray, threshold: float = THRESHOLD) -> float:
-    """The angle in degrees by which the text lines fall to the right (positive) or rise."""
+    """The angle in degrees by which the text lines fall to the right (positive) or rise; 0 unless the long line-shaped regions add up to
+    TILT_EVIDENCE page widths (on a photograph a line or two of texture can look like slanted text)."""
     long = [(b[5], b[2] - b[0] + 1) for b in components(scores >= threshold) if b[2] - b[0] >= TILT_SPAN * (b[4] / (b[2] - b[0] + 1))]
     if not long:
         return 0.0
     slopes, widths = map(np.asarray, zip(*sorted(long)))
+    if widths.sum() < TILT_EVIDENCE * scores.shape[1]:
+        return 0.0
     half = np.searchsorted(np.cumsum(widths), widths.sum() / 2)
     return float(np.degrees(np.arctan(slopes[half])))
 

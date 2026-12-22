@@ -124,3 +124,15 @@ def test_photos_are_turned_upright():
     exif[0x0112] = 6
     image.info["exif"] = exif.tobytes()
     assert P.to_gray(image).shape == (40, 20)
+
+
+def test_unsure_lines_are_left_out_and_page_numbers_kept():
+    from samocr.pipeline import Line, Word, unsure
+    sure = Line("Chapter one", (0, 500, 300, 530), 0.95)
+    texture = Line("0000 0000", (0, 0, 300, 30), 0.3, words=[Word("0000", (0, 0, 140, 30), 0.6), Word("0000", (160, 0, 300, 30), 0.5)])
+    one_sure_word = Line("Name: Ana", (0, 600, 300, 630), 0.3,
+                         words=[Word("Name:", (0, 600, 140, 630), 0.995), Word("Ana", (160, 600, 300, 630), 0.2)])
+    page_number = Line("17", (900, 1960, 940, 1990), 0.3)
+    number_mid_page = Line("17", (900, 1000, 940, 1030), 0.3)
+    assert not unsure(sure, 2000) and unsure(texture, 2000) and not unsure(one_sure_word, 2000)
+    assert not unsure(page_number, 2000) and unsure(number_mid_page, 2000)
