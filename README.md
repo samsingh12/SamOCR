@@ -48,7 +48,7 @@ Many pages at once (`--cores`, see Use): seconds for 48 good scans on a Ryzen 7 
 
 ### Handwriting
 
-The 172 phone photos of the GNHK test set: handwritten notes, letters, lists and forms from many countries. An entry (a line, or a word or number standing alone) is read right with at most 1 letter in 10 wrong. Neighbours kept are the pairs that must follow each other (a line and the next line of its sentence, the cells of a row, a label and its value) that come out readable and next to each other. Lines cut from these photos were among the line sets used to choose between versions of the recognizer, so the SamOCR rows may be a little kind. RapidOCR is ahead on these photos, and most of SamOCR's loss is in finding the lines: given the handwritten lines as the test set marks them, it gets 13.7% of their letters wrong, against 27% when it finds the lines itself (RapidOCR 17%).
+The 172 phone photos of the GNHK test set: handwritten notes, letters, lists and forms from many countries. An entry (a line, or a word or number standing alone) is read right with at most 1 letter in 10 wrong. Neighbours kept are the pairs that must follow each other (a line and the next line of its sentence, the cells of a row, a label and its value) that come out readable and next to each other. Lines cut from these photos were among the line sets used to choose between versions of the recognizer, so the SamOCR rows may be a little kind. RapidOCR is ahead on these photos.
 
 | GNHK test photos | Handwritten entries read right | Printed entries read right | Neighbours kept |
 |---|---|---|---|
