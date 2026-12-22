@@ -45,3 +45,17 @@ def test_the_longest_line_is_followed_by_white():
     batch, widths = to_batch([np.zeros((40, 100), np.uint8) + np.arange(100, dtype=np.uint8), np.full((40, 64), 200, np.uint8)])
     assert batch.shape[3] >= int(widths.max()) + MARGIN
     assert float(batch[..., int(widths.max()):].abs().max()) == 0
+
+
+def test_narrow_thin_and_eight_pixel_designs_load_and_read(tmp_path):
+    from samocr.recognizer import LineRecognizer, Recognizer
+    for kind in ({"channels": (16, 48, 96)}, {"block": "thin", "step": 8}):
+        model = LineRecognizer(3, dim=32, depth=1, heads=2, **kind).eval()
+        path = tmp_path / "small.pt"
+        torch.save({"config": model.config, "state_dict": model.state_dict(), "alphabet": "abc"}, path)
+        loaded = Recognizer(path)
+        assert loaded.model.config["step"] == kind.get("step", 4)
+        image = np.full((32, 200), 255, np.uint8)
+        image[8:24, 20:180:12] = 0
+        (text, confidence, glyphs), = loaded.read([image])
+        assert 0 <= confidence <= 1 and all(c in "abc" for c in text)

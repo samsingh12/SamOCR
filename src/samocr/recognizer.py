@@ -33,6 +33,22 @@ class ConvBlock(nn.Module):
         return x + self.branch(x)
 
 
+class ThinBlock(nn.Module):
+    """A ConvBlock with depthwise-separable convolutions: a 3x3 filter on each channel, then a 1x1 mix of the channels."""
+
+    def __init__(self, channels: int):
+        super().__init__()
+
+        def separable() -> list[nn.Module]:
+            return [nn.Conv2d(channels, channels, 3, padding=1, groups=channels, bias=False), nn.Conv2d(channels, channels, 1, bias=False),
+                    nn.BatchNorm2d(channels)]
+
+        self.branch = nn.Sequential(*separable(), nn.GELU(), *separable())
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x + self.branch(x)
+
+
 def rotate(t: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
     a, b = t.chunk(2, -1)
     return torch.cat([a * cos - b * sin, a * sin + b * cos], -1)
@@ -65,15 +81,19 @@ class TransformerLayer(nn.Module):
 
 
 class LineRecognizer(nn.Module):
-    def __init__(self, num_classes: int, dim: int = 320, depth: int = 6, heads: int = 5, dropout: float = 0.1):
+    def __init__(self, num_classes: int, dim: int = 320, depth: int = 6, heads: int = 5, dropout: float = 0.1,
+                 channels: tuple[int, int, int] = (32, 96, 192), block: str = "full", step: int = STRIDE):
         super().__init__()
-        self.config = {"num_classes": num_classes, "dim": dim, "depth": depth, "heads": heads, "dropout": dropout}
+        self.config = {"num_classes": num_classes, "dim": dim, "depth": depth, "heads": heads, "dropout": dropout,
+                       "channels": list(channels), "block": block, "step": step}
+        a, b, c = channels
+        conv = ThinBlock if block == "thin" else ConvBlock
         self.stem = nn.Sequential(
-            nn.Conv2d(1, 32, 3, 2, 1), nn.GELU(), ConvBlock(32),
-            nn.Conv2d(32, 96, 3, 2, 1), ConvBlock(96), ConvBlock(96),
-            nn.Conv2d(96, 192, 3, (2, 1), 1), ConvBlock(192),
+            nn.Conv2d(1, a, 3, 2, 1), nn.GELU(), conv(a),
+            nn.Conv2d(a, b, 3, 2, 1), conv(b), conv(b),
+            nn.Conv2d(b, c, 3, (2, step // STRIDE), 1), conv(c),
         )
-        self.embed = nn.Linear(192 * (HEIGHT // 8), dim)
+        self.embed = nn.Linear(c * (HEIGHT // 8), dim)
         self.layers = nn.ModuleList(TransformerLayer(dim, heads, dropout) for _ in range(depth))
         self.norm = nn.LayerNorm(dim)
         self.classifier = nn.Linear(dim, num_classes + 1)
@@ -82,7 +102,8 @@ class LineRecognizer(nn.Module):
         h = self.stem(x)
         h = self.embed(h.permute(0, 3, 1, 2).flatten(2))
         n = h.shape[1]
-        steps = ((widths + STRIDE - 1) // STRIDE).clamp(max=n)
+        step = self.config["step"]
+        steps = ((widths + step - 1) // step).clamp(max=n)
         mask = torch.arange(n, device=x.device)[None] < steps[:, None]
         half = self.config["dim"] // self.config["heads"] // 2
         angle = torch.arange(n, device=x.device)[:, None] / 10000 ** (torch.arange(half, device=x.device) / half)
@@ -186,4 +207,5 @@ class Recognizer:
         if len(positions) != len(text):
             positions = positions[np.round(np.linspace(0, len(positions) - 1, len(text))).astype(int)] if len(positions) else np.zeros(len(text), int)
         letters = probs[positions, [self.alphabet.find(c) + 1 for c in text]] if len(text) else np.zeros(0)
-        return Glyphs(text, STRIDE * positions + STRIDE / 2, letters, ink_columns(image[:, :width]), crop_width / width)
+        step = self.model.config["step"]
+        return Glyphs(text, step * positions + step / 2, letters, ink_columns(image[:, :width]), crop_width / width)
