@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "samocr"
+dynamic = ["version"]
+description = "Text line detection and recognition for scanned pages and PDFs"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+keywords = ["ocr", "text recognition", "handwriting", "pdf", "document"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = ["numpy>=1.24", "pillow>=9", "torch>=2.1", "pypdfium2>=4"]
+
+[project.urls]
+Homepage = "https://github.com/samsingh12/SamOCR"
+Issues = "https://github.com/samsingh12/SamOCR/issues"
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+samocr = "samocr.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "samocr.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+samocr = ["models.json", "models/*"]
