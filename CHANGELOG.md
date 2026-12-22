@@ -18,6 +18,8 @@
 - Faster, most of all on poor scans: 6.3 to 3.1 seconds a page on one core; clean pages and good scans 3.2 to 2.7, with the tilt check and word boxes included. Lines of similar width are read together, and each doubtful word is checked against the word list on its own part of the line.
 - New model files (`models-v2`): the new line detector, 0.6 M weights instead of 1.4 M. The other three files are unchanged and are copied from an earlier download when there is one.
 - README: tilted pages and photos, handwritten notes, times on one core and on several, and the diagram in one color.
+- Known issue: page numbers printed inside grey or dark boxes, as in many school books, are found less often than in 0.1.2. A line detector that
+  finds them is being tested for the next version.
 
 ## 0.1.2
 
