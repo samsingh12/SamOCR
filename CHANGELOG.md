@@ -2,7 +2,7 @@
 
 ## 0.1.3
 
-- Tilted pages and photos: the tilt is measured from the line detector's output and the page is turned straight before its lines are read. On 60 DocLayNet test pages turned 3 to 12 degrees either way, word F1 rose from 60 to 82 to 94 to 95, the same as straight pages (94.9), and on made-up phone photos of them from 65 to 95. Boxes are still in the input picture's pixels, and each line now has a `polygon` with its four corners.
+- Tilted pages and photos: the tilt is measured from the line detector's output and the page is turned straight before its lines are read. On 60 DocLayNet test pages turned 3 to 12 degrees either way, word F1 rose from 60 to 82 to 94.6 to 95.0, the same as straight pages (95.1), and on made-up phone photos of them from 65 to 95. Boxes are still in the input picture's pixels, and each line now has a `polygon` with its four corners.
 - Slanted lines on a straight page, such as a note written at an angle: each line is cut out along its own slope and read in the row it begins beside.
 - A new line detector, trained also on handwriting, slanted notes, filled forms and photos. On 403 such check pages it finds 82.9% of lines whole, against 55.7%, with printed pages level.
 - Forms: an answer written under its label is read right after that label.
