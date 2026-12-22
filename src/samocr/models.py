@@ -8,7 +8,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-MODEL_VERSION = "models-v1"
+MODEL_VERSION = "models-v2"
 REPOSITORY = "samsingh12/SamOCR"
 FILES = ("detector.pt", "recognizer.pt", "char_counts.npz", "words.npz")
 
@@ -44,6 +44,25 @@ def download(name: str, target: Path, expected: str | None) -> None:
     os.replace(tmp.name, target)
 
 
+def reuse(name: str, target: Path, expected: str | None) -> bool:
+    if not expected:
+        return False
+    for other in sorted(target.parent.parent.glob(f"*/{name}")):
+        if other.parent != target.parent and sha256(other) == expected:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(other, target)
+            return True
+    return False
+
+
+def fetch(name: str) -> Path:
+    """The cached copy of a model file that only some uses need, downloaded the first time it is asked for."""
+    path, expected = cache_dir() / name, manifest().get(name)
+    if not path.exists() or (expected and sha256(path) != expected):
+        reuse(name, path, expected) or download(name, path, expected)
+    return path
+
+
 def model_dir() -> Path:
     """Return a folder holding the model files, downloading any that are missing."""
     local = os.environ.get("SAMOCR_MODELS")
@@ -56,5 +75,5 @@ def model_dir() -> Path:
     for name in FILES:
         path = folder / name
         if not path.exists() or (sums.get(name) and sha256(path) != sums[name]):
-            download(name, path, sums.get(name))
+            reuse(name, path, sums.get(name)) or download(name, path, sums.get(name))
     return folder

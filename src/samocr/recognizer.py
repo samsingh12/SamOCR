@@ -10,11 +10,14 @@ from torch.nn import functional as F
 
 from samocr.charlm import CharNgram, align, beam_search
 from samocr.lexicon import Lexicon
+from samocr.words import Glyphs, ink_columns
 
 HEIGHT = 40
 STRIDE = 4
 LM_BELOW = 0.95
 LEXICON_BELOW = 0.97
+WIDTH_SPREAD = 1.25
+MARGIN = 16
 LM_TOP_K = 10
 
 
@@ -93,15 +96,30 @@ def to_batch(images: list[np.ndarray]) -> tuple[torch.Tensor, torch.Tensor]:
     rows = []
     for array in images:
         image = Image.fromarray(array).convert("L")
-        image = image.resize((max(STRIDE * 2, round(image.width * HEIGHT / image.height)), HEIGHT), Image.BILINEAR)
+        image = image.resize((line_width(array), HEIGHT), Image.BILINEAR)
         ink = 1 - np.asarray(image, np.float32) / 255
         rows.append(1 - ink if np.median(ink) > 0.55 else ink)
-    width = max(r.shape[1] for r in rows)
+    width = max(r.shape[1] for r in rows) + MARGIN
     width += -width % 16
     batch = np.zeros((len(rows), 1, HEIGHT, width), np.float32)
     for i, r in enumerate(rows):
         batch[i, 0, :, :r.shape[1]] = r
     return torch.from_numpy(batch), torch.tensor([r.shape[1] for r in rows])
+
+
+def line_width(image: np.ndarray) -> int:
+    return max(STRIDE * 2, round(image.shape[1] * HEIGHT / image.shape[0]))
+
+
+def width_batches(widths: list[int], batch_size: int) -> list[list[int]]:
+    """Group line indices so that no line in a batch is much wider than the narrowest one."""
+    batches: list[list[int]] = []
+    for i in sorted(range(len(widths)), key=widths.__getitem__):
+        if batches and len(batches[-1]) < batch_size and widths[i] <= widths[batches[-1][0]] * WIDTH_SPREAD:
+            batches[-1].append(i)
+        else:
+            batches.append([i])
+    return batches
 
 
 def greedy_decode(best: np.ndarray, prob: np.ndarray, alphabet: str) -> tuple[str, float, np.ndarray]:
@@ -136,16 +154,21 @@ class Recognizer:
         confidence = float(np.exp([full[t, self.alphabet.index(c) + 1] for t, c in zip(positions, text)]).mean())
         return text, confidence, positions
 
-    @torch.no_grad()
     def recognize(self, images: list[np.ndarray]) -> list[tuple[str, float]]:
         """Return (text, confidence) for each grayscale line image."""
-        order = sorted(range(len(images)), key=lambda i: images[i].shape[1] / images[i].shape[0])
-        results: list[tuple[str, float]] = [("", 0.0)] * len(images)
-        for start in range(0, len(order), self.batch_size):
-            part = order[start:start + self.batch_size]
+        return [(text, confidence) for text, confidence, *_ in self.read(images)]
+
+    @torch.no_grad()
+    def read(self, images: list[np.ndarray]) -> list[tuple[str, float, Glyphs]]:
+        """Return (text, confidence, where the letters were read) for each grayscale line image."""
+        nothing = Glyphs("", np.zeros(0), np.zeros(0), np.zeros(0, bool))
+        results: list[tuple[str, float, Glyphs]] = [("", 0.0, nothing)] * len(images)
+        for part in width_batches([line_width(image) for image in images], self.batch_size):
             x, widths = to_batch([images[i] for i in part])
             logits, steps = self.model(x.to(self.device), widths.to(self.device))
-            prob, best = logits.float().softmax(-1).max(-1)
+            probs = logits.float().softmax(-1)
+            prob, best = probs.max(-1)
+            probs = probs.cpu().numpy()
             for row, (i, b, p, n) in enumerate(zip(part, best.cpu().numpy(), prob.cpu().numpy(), steps.tolist())):
                 result = greedy_decode(b[:n], p[:n], self.alphabet)
                 if result[0] and result[1] < max(LM_BELOW if self.lm else 0, LEXICON_BELOW if self.lexicon else 0):
@@ -154,5 +177,13 @@ class Recognizer:
                         result = self._with_lm(logp, result)
                     if self.lexicon is not None and result[1] < LEXICON_BELOW:
                         result = (self.lexicon.correct(result[0], logp, self.alphabet, result[2]), result[1], result[2])
-                results[i] = (result[0], result[1])
+                results[i] = (result[0], result[1], self._glyphs(result, probs[row, :n], x[row, 0].numpy(), int(widths[row]), images[i].shape[1]))
         return results
+
+    def _glyphs(self, result: tuple[str, float, np.ndarray], probs: np.ndarray, image: np.ndarray, width: int, crop_width: int) -> Glyphs:
+        """Each character's frame, centre and probability, and the ink columns of the line image as the network saw it."""
+        text, positions = result[0], np.asarray(result[2], int)
+        if len(positions) != len(text):
+            positions = positions[np.round(np.linspace(0, len(positions) - 1, len(text))).astype(int)] if len(positions) else np.zeros(len(text), int)
+        letters = probs[positions, [self.alphabet.find(c) + 1 for c in text]] if len(text) else np.zeros(0)
+        return Glyphs(text, STRIDE * positions + STRIDE / 2, letters, ink_columns(image[:, :width]), crop_width / width)

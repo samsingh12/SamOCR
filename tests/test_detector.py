@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from samocr.detector import LineDetector, components, detect, lines_from_maps
+from samocr.detector import LineDetector, components, detect, lines_from_maps, score_maps
 
 
 def test_components_join_diagonal_neighbours():
@@ -9,7 +9,7 @@ def test_components_join_diagonal_neighbours():
     mask[1, 1:3] = True
     mask[2, 3] = True
     mask[4, 5:8] = True
-    found = sorted(components(mask))
+    found = sorted(c[:5] for c in components(mask))
     assert found == [(1, 1, 3, 2, 3), (5, 4, 7, 4, 3)]
 
 
@@ -18,7 +18,9 @@ def test_lines_from_maps_gives_one_box_per_band():
     scores[4:6, 5:30] = 1.0
     scores[12:14, 5:20] = 1.0
     heights = np.full_like(scores, np.log(5.0))
-    boxes = lines_from_maps(scores, heights)
+    lines = lines_from_maps(scores, heights)
+    boxes = [box for box, _ in lines]
+    assert all(slope == 0 for _, slope in lines)
     assert len(boxes) == 2
     assert boxes[0][1] < boxes[1][1]
     assert abs((boxes[0][3] - boxes[0][1]) - 20.0) < 1e-4
@@ -36,7 +38,7 @@ def test_detect_returns_boxes_inside_the_page(tmp_path):
     model = LineDetector(width=16, depth=1).eval()
     page = np.full((120, 200), 255, np.uint8)
     page[40:52, 20:180] = 0
-    for x0, y0, x1, y1 in detect(model, page, 2.0):
+    for (x0, y0, x1, y1), _ in detect(model, page, 2.0):
         assert 0 <= x0 <= x1 <= 200 and 0 <= y0 <= y1
 
 
@@ -49,3 +51,22 @@ def test_checkpoint_round_trip_in_half_precision(tmp_path):
     x = torch.rand(1, 1, 64, 64)
     with torch.no_grad():
         assert torch.allclose(model(x), loaded(x), atol=0.05)
+
+
+def test_a_sloping_band_gives_one_line_with_its_slope():
+    scores, heights = np.zeros((60, 100), np.float32), np.full((60, 100), np.log(5.0), np.float32)
+    for x in range(10, 90):
+        y = round(40 - 0.25 * (x - 10))
+        scores[y:y + 2, x] = 1
+    ((x0, y0, x1, y1), slope), = lines_from_maps(scores, heights)
+    assert abs(slope + 0.25) < 0.02
+    assert abs(y1 - y0 - 20) < 0.1
+    assert abs((y0 + y1) / 2 - 4 * (41 - 0.25 * 39.5)) < 3
+    assert x0 < 41 and x1 > 359
+
+
+def test_boxes_keep_their_place_when_the_page_is_not_resized():
+    model = LineDetector()
+    page = np.full((640, 480), 255, np.uint8)
+    for scale in (2.0, 2.03):
+        assert score_maps(model, page, scale)[2] == 1.0

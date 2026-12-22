@@ -5,7 +5,7 @@ import itertools
 import json
 import sys
 
-from samocr.pipeline import OCR
+from samocr.pipeline import OCR, QUALITIES
 
 
 def parse_pages(spec: str | None) -> list[int] | None:
@@ -24,20 +24,28 @@ def parse_pages(spec: str | None) -> list[int] | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="samocr", description="Read text from scanned pages, photos of documents and PDFs.")
     parser.add_argument("files", nargs="+", help="image files or PDFs")
-    parser.add_argument("--dpi", type=float, help="resolution of the input (images: taken from the file, else 300; PDFs: rendered at 200)")
+    parser.add_argument("--dpi", type=float, help="resolution of the input (images: taken from the file, else estimated from the text height; PDFs: rendered at 200)")
     parser.add_argument("--pages", help="pages to read, e.g. 1,3-5")
     parser.add_argument("--json", action="store_true", help="print lines with boxes and confidences as JSON")
     parser.add_argument("--models", help="folder with detector.pt, recognizer.pt, char_counts.npz and words.npz")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--cores", type=int, help="cores to use: that many pages or images are read at the same time, each in its own process "
+                        "(default: one page at a time with PyTorch's own number of threads)")
+    parser.add_argument("--quality", choices=QUALITIES, default="standard",
+                        help="high: a larger recognizer, better on handwriting, about twice as slow (downloaded the first time)")
+    parser.add_argument("--no-boxes", action="store_true", help="do not look for tick boxes (by default each is written as \u2611 or \u2610)")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
-    ocr = OCR(args.models, args.device)
+    ocr = OCR(args.models, args.device, tick_boxes=not args.no_boxes, quality=args.quality)
     pages = parse_pages(args.pages)
     output = []
-    for name in args.files:
-        result = ocr.read_file(name, args.dpi, pages)
+    if args.cores:
+        results = ocr.read_files(args.files, args.dpi, pages, cores=args.cores)
+    else:
+        results = (ocr.read_file(name, args.dpi, pages) for name in args.files)
+    for name, result in zip(args.files, results):
         if args.json:
             output.append({"file": name, "pages": [[line.to_dict() for line in page] for page in result]})
         else:

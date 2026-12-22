@@ -2,7 +2,19 @@
 
 ## 0.1.3
 
-- Faster on poor scans: each doubtful word is checked against the word list on its own part of the line instead of the whole line, word-list searches are remembered, letter counts are looked up once, and the alignment works on whole arrays. On 50 poor scans, one core: 6.05 to 3.71 seconds a page; clean pages 3.30 to 3.13. Word F1 on 290 DocLayNet test pages is unchanged (poor scans 89.35 to 89.36).
+- Tilted pages and photos: the tilt is measured from the line detector's output and the page is turned straight before its lines are read. On 60 DocLayNet test pages turned 3 to 12 degrees either way, word F1 rose from 60 to 82 to 94 to 95, the same as straight pages (94.9), and on made-up phone photos of them from 65 to 95. Boxes are still in the input picture's pixels, and each line now has a `polygon` with its four corners.
+- Slanted lines on a straight page, such as a note written at an angle: each line is cut out along its own slope and read in the row it begins beside.
+- A new line detector, trained also on handwriting, slanted notes, filled forms and photos. On 403 such check pages it finds 82.9% of lines whole, against 55.7%, with printed pages level.
+- Forms: an answer written under its label is read right after that label.
+- Tick boxes are found in the picture and written as ☑ or ☐. Turn off with `OCR(tick_boxes=False)` or `--no-boxes`.
+- Word boxes: each line lists its words (`line.words`: text, box, polygon, confidence), placed from where the recognizer read each letter and the ink of the line. On 180 DocLayNet validation pages, 96% of the words read right have a box overlapping the PDF's word box by half or more (90% on poor scans).
+- Many pages at once: `--cores N` or `OCR.read_files(paths, cores=N)` reads N pages at the same time, each in its own process. 48 scanned pages on an 8-core Ryzen 7 5700X: 151 seconds on one core, 44 on eight, and 72 one page at a time with PyTorch spreading each page over all threads, as before.
+- `quality="high"` (`--quality high`): a larger recognizer (27.1 M parameters instead of 9.0 M), about twice as slow. On the 290 test pages it is level on clean pages and good scans and a little better on poor scans (word F1 94.7 / 94.8 / 89.8 against 94.8 / 95.0 / 89.5). On new handwriting it is no better: 68.4% of the handwritten entries on the 172 GNHK photos read right, against 68.8%.
+- Without a resolution, the scale is guessed from the page size and checked against the text height. Photos are turned upright by their EXIF orientation.
+- Fixed: with a resolution of 141 to 147 dpi, line boxes were placed wrongly.
+- Faster, most of all on poor scans: 6.3 to 3.1 seconds a page on one core; clean pages and good scans 3.2 to 2.7, with the tilt check and word boxes included. Lines of similar width are read together, and each doubtful word is checked against the word list on its own part of the line.
+- New model files (`models-v2`): the new line detector, 0.6 M weights instead of 1.4 M, and `recognizer_high.pt` for `quality="high"`, downloaded only when it is asked for. The other three files are unchanged and are copied from an earlier download when there is one.
+- README: tilted pages and photos, handwritten notes, times on one core and on several, and the diagram in one color.
 
 ## 0.1.2
 

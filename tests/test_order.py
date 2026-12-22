@@ -36,3 +36,35 @@ def test_a_table_is_still_read_row_by_row():
     row = [(49, 0, 68, 19), (92, 0, 198, 18), (219, 0, 341, 18), (466, 0, 498, 18), (546, 0, 591, 17)]
     boxes = [(x0, y0 + 30 * r, x1, y1 + 30 * r) for r in range(6) for x0, y0, x1, y1 in row]
     assert reading_order(boxes, 646) == [list(range(5 * r, 5 * r + 5)) for r in range(6)]
+
+
+def test_slanted_notes_join_the_rows_they_begin_beside():
+    slope = -0.25
+    printed = [(50, 100 + 20 * k, 180, 114 + 20 * k) for k in range(5)]
+    starts = [(190, 147), (190, 167)]
+    notes = [(x, y + slope * 150 - 9, x + 300, y + slope * 150 + 9) for x, y in starts]
+    order = reading_order(printed + notes, 600, [0.0] * 5 + [slope] * 2)
+    assert order == [[0], [1], [2, 5], [3, 6], [4]]
+
+
+def test_slanted_lines_under_each_other_keep_their_order():
+    slope = -0.2
+    lines = []
+    for k, x in enumerate((100, 300, 100)):
+        y = 200 + 30 * k + slope * (x - 100)
+        lines.append((x, y + slope * 150 - 10, x + 300, y + slope * 150 + 10))
+    assert reading_order(lines, 700, [slope] * 3) == [[0], [1], [2]]
+
+
+def test_form_answers_are_read_after_their_own_labels():
+    labels = [(100, 100, 220, 116), (600, 100, 740, 116)]
+    answers = [(110, 120, 300, 146), (610, 120, 760, 146)]
+    texts = ["Full Name", "Date of Birth", "Elena Patel", "05/12/1983"]
+    assert reading_order(labels + answers, 900, None, texts) == [[0], [2], [1], [3]]
+
+
+def test_a_table_header_keeps_its_rows():
+    header = [(100, 100, 160, 120), (400, 100, 480, 120)]
+    rows = [(100, 130 + 30 * r, 200, 160 + 30 * r) for r in range(3)] + [(400, 130 + 30 * r, 460, 160 + 30 * r) for r in range(3)]
+    texts = ["Item", "Amount", "Chair", "Desk", "Lamp", "12", "80", "9"]
+    assert reading_order(header + rows, 600, None, texts) == [[0, 1], [2, 5], [3, 6], [4, 7]]

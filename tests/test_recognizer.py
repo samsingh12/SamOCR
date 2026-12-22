@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from samocr.recognizer import LineRecognizer, Recognizer, greedy_decode, to_batch
+from samocr.recognizer import MARGIN, LineRecognizer, Recognizer, greedy_decode, to_batch, width_batches
 
 
 def test_greedy_decode_merges_repeats_and_drops_blanks():
@@ -34,3 +34,14 @@ def test_recognizer_reads_with_a_saved_model(tmp_path):
     assert len(out) == 2
     assert all(isinstance(t, str) and 0.0 <= c <= 1.0 for t, c in out)
     assert all(set(t) <= set("abc") for t, _ in out)
+
+
+def test_width_batches_keep_similar_widths_together():
+    batches = width_batches([400, 100, 110, 130, 390, 105, 102], 3)
+    assert batches == [[1, 6, 5], [2, 3], [4, 0]]
+
+
+def test_the_longest_line_is_followed_by_white():
+    batch, widths = to_batch([np.zeros((40, 100), np.uint8) + np.arange(100, dtype=np.uint8), np.full((40, 64), 200, np.uint8)])
+    assert batch.shape[3] >= int(widths.max()) + MARGIN
+    assert float(batch[..., int(widths.max()):].abs().max()) == 0
