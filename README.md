@@ -14,7 +14,7 @@ Compared with RapidOCR (PP-OCRv6 small, ONNX Runtime) and Tesseract 5.5.6 (page 
 
 | Word F1 | Clean | Good scan | Poor scan |
 |---|---|---|---|
-| SamOCR | **94.8** | **95.0** | **89.5** |
+| SamOCR | **95.0** | **95.1** | **90.1** |
 | RapidOCR | 92.8 | 93.2 | 83.1 |
 | Tesseract | 91.8 | 91.8 | 74.8 |
 
@@ -38,19 +38,19 @@ Many pages at once (`--cores`, see Use): seconds for 48 good scans on a Ryzen 7 
 
 | Word F1 | Straight | 3° | 5° | 8° | 12° | -8° | Photo |
 |---|---|---|---|---|---|---|---|
-| SamOCR 0.1.3 | **94.9** | **94.8** | **94.3** | **94.5** | **94.7** | **94.3** | **95.0** |
-| SamOCR 0.1.2 | **94.9** | 82.4 | 75.2 | 68.3 | 60.5 | 63.8 | 65.3 |
+| SamOCR 0.1.3 | **95.1** | **95.0** | **94.6** | **94.8** | **95.0** | **94.6** | **95.1** |
+| SamOCR 0.1.2 | 94.9 | 82.4 | 75.2 | 68.3 | 60.5 | 63.8 | 65.3 |
 | RapidOCR | 93.0 | 93.0 | 93.3 | 93.3 | 92.8 | 93.3 | 93.4 |
 | Tesseract | 91.7 | 80.4 | 63.7 | 35.9 | 13.0 | 47.4 | 36.5 |
 
 ### Handwriting
 
-The 172 phone photos of the GNHK test set: handwritten notes, letters, lists and forms from many countries. An entry (a line, or a word or number standing alone) is read right with at most 1 letter in 10 wrong. Neighbours kept are the pairs that must follow each other (a line and the next line of its sentence, the cells of a row, a label and its value) that come out readable and next to each other. Lines cut from these photos were among the line sets used to choose between versions of the recognizer, so the SamOCR rows may be a little kind. RapidOCR is ahead on these photos.
+The 172 phone photos of the GNHK test set: handwritten notes, letters, lists and forms from many countries. An entry (a line, or a word or number standing alone) is read right with at most 1 letter in 10 wrong. Neighbours kept are the pairs that must follow each other (a line and the next line of its sentence, the cells of a row, a label and its value) that come out readable and next to each other. Lines cut from these photos were among the line sets used to choose between versions of the recognizer, so the SamOCR rows may be a little kind. SamOCR reads more of the handwriting and keeps more neighbours together; RapidOCR reads the few printed entries a little better.
 
 | GNHK test photos | Handwritten entries read right | Printed entries read right | Neighbours kept |
 |---|---|---|---|
-| SamOCR | 68.8% | 84.1% | 49.9% |
-| RapidOCR | **73.3%** | **92.9%** | **60.0%** |
+| SamOCR | **85.9%** | 91.6% | **70.6%** |
+| RapidOCR | 73.3% | **92.9%** | 60.0% |
 
 ## Install
 
@@ -80,6 +80,8 @@ for line in ocr.read_file("page.png")[0]:
 `OCR.read(image, dpi=None)` takes a grayscale or colour image as a NumPy array or PIL image. Without `dpi` the scale is guessed from the page size and checked against the height of the text. Photos are turned upright by their EXIF orientation, and a tilted page is turned straight before its lines are read. Boxes are in pixels of the input image, `(x0, y0, x1, y1)`; `polygon` gives the four corners of a line that is tilted or slanted.
 
 Tick boxes are found in the picture and written into the text as ☑ (ticked) or ☐ (empty). Turn this off with `OCR(tick_boxes=False)` or `--no-boxes`.
+
+Lines read with little confidence and no word read surely are left out: most are marks, ruled lines or picture texture read as letters. Short numbers near the top or bottom edge stay, as page numbers. To keep every line, use `OCR(keep_unsure=True)` or `--keep-unsure`.
 
 Each line also lists its words: `line.words`, each with its `text`, `box`, `polygon` and a `confidence` from 0 to 1, for example for an invisible text layer. A word's box reaches from its first to its last ink. On 180 DocLayNet validation pages, 96% of the words read right on clean pages and good scans have a box that overlaps the PDF's own word box by half or more (IoU 0.5), and 90% on poor scans.
 
