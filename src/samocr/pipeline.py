@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import multiprocessing
-import os
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -11,7 +10,7 @@ from PIL import Image, ImageOps
 
 from samocr import boxes as tick_boxes
 from samocr.detector import Box, LineDetector, boxes_from_maps, score_maps, text_height, tilt_from_maps
-from samocr.models import fetch, model_dir
+from samocr.models import model_dir
 from samocr.order import reading_order
 from samocr.recognizer import Recognizer
 from samocr.words import Glyphs
@@ -24,8 +23,6 @@ HEIGHT_RANGE = (10, 45)
 MARGIN = 0.25
 MIN_TILT = 1.0
 TURNS = 4
-QUALITIES = ("standard", "high")
-HIGH = "recognizer_high.pt"
 SIGNS = (tick_boxes.TICKED, tick_boxes.EMPTY)
 
 Point = tuple[float, float]
@@ -186,19 +183,12 @@ def mark_boxes(texts: list[str], boxes: list[Box], squares: list[dict]) -> tuple
 class OCR:
     """Line detection and recognition for page images and PDFs."""
 
-    def __init__(self, models: str | Path | None = None, device: str = "cpu", tick_boxes: bool = True, quality: str = "standard"):
-        if quality not in QUALITIES:
-            raise ValueError(f"quality must be one of: {', '.join(QUALITIES)}")
-        self.options = {"models": models, "device": device, "tick_boxes": tick_boxes, "quality": quality}
+    def __init__(self, models: str | Path | None = None, device: str = "cpu", tick_boxes: bool = True):
+        self.options = {"models": models, "device": device, "tick_boxes": tick_boxes}
         root = Path(models) if models else model_dir()
         self.detector = LineDetector.from_file(root / "detector.pt", device)
         self.tick_boxes = tick_boxes
-        recognizer = root / "recognizer.pt"
-        if quality == "high":
-            recognizer = root / HIGH
-            if not recognizer.exists() and not models and not os.environ.get("SAMOCR_MODELS"):
-                recognizer = fetch(HIGH)
-        self.recognizer = Recognizer(recognizer, root / "char_counts.npz", root / "words.npz", device)
+        self.recognizer = Recognizer(root / "recognizer.pt", root / "char_counts.npz", root / "words.npz", device)
 
     def read(self, image: np.ndarray | Image.Image, dpi: float | None = None) -> list[Line]:
         """Read one page image; `dpi` is the resolution it was scanned or rendered at, if known."""

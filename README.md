@@ -14,8 +14,7 @@ Compared with RapidOCR (PP-OCRv6 small, ONNX Runtime) and Tesseract 5.5.6 (page 
 
 | Word F1 | Clean | Good scan | Poor scan |
 |---|---|---|---|
-| SamOCR | **94.8** | **95.0** | 89.5 |
-| SamOCR, `quality="high"` | 94.7 | 94.8 | **89.8** |
+| SamOCR | **94.8** | **95.0** | **89.5** |
 | RapidOCR | 92.8 | 93.2 | 83.1 |
 | Tesseract | 91.8 | 91.8 | 74.8 |
 
@@ -24,7 +23,6 @@ Speed: mean seconds per page on one core of a Ryzen 7 5800X3D with one thread, t
 | Seconds per page | Clean | Good scan | Poor scan |
 |---|---|---|---|
 | SamOCR | 2.7 | 2.7 | 3.1 |
-| SamOCR, `quality="high"` | 5.0 | 5.1 | 5.4 |
 | RapidOCR | 4.5 | 4.7 | 3.2 |
 | Tesseract | **0.5** | **0.6** | **0.4** |
 
@@ -33,7 +31,6 @@ Many pages at once (`--cores`, see Use): seconds for 48 good scans on a Ryzen 7 
 | Seconds for 48 pages | One page at a time | 1 core | 2 cores | 4 cores | 8 cores |
 |---|---|---|---|---|---|
 | SamOCR | 72 | 151 | 93 | 59 | **44** |
-| SamOCR, `quality="high"` | 111 | 264 | 144 | 88 | 71 |
 
 ### Tilted pages and photos
 
@@ -53,7 +50,6 @@ The 172 phone photos of the GNHK test set: handwritten notes, letters, lists and
 | GNHK test photos | Handwritten entries read right | Printed entries read right | Neighbours kept |
 |---|---|---|---|
 | SamOCR | 68.8% | 84.1% | 49.9% |
-| SamOCR, `quality="high"` | 68.4% | 84.3% | 48.9% |
 | RapidOCR | **73.3%** | **92.9%** | **60.0%** |
 
 ## Install
@@ -64,7 +60,7 @@ pip install samocr
 
 On a machine without a GPU, install the CPU build of PyTorch first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
-The model files (about 75 MB) are downloaded on first use into `~/.cache/samocr` and checked against `src/samocr/models.json`. The larger recognizer for `quality="high"` (54 MB) is downloaded the first time it is asked for. To use files you already have, set `SAMOCR_MODELS` to their folder.
+The model files (about 75 MB) are downloaded on first use into `~/.cache/samocr` and checked against `src/samocr/models.json`. To use files you already have, set `SAMOCR_MODELS` to their folder.
 
 ## Use
 
@@ -89,9 +85,7 @@ Each line also lists its words: `line.words`, each with its `text`, `box`, `poly
 
 Lines come back in reading order. Pieces of text at the same height, such as the cells of a table row, share a `row` number and are read left to right, even when they sit a few pixels higher or lower or the line slopes. A note written at a slant is read in the row it begins beside. On a form, an answer written under its label is read right after that label. Where long lines stand in columns, each column is read before the next. The plain text output prints one row per line.
 
-`OCR(quality="high")` or `--quality high` reads each line with a larger recognizer (27.1 M parameters instead of 9.0 M) and takes about twice as long. It is a little better on poor scans, level on clean pages and good scans, and no better on new handwriting (the GNHK photos above).
-
-To read many pages at once, give the number of cores: `samocr *.png --cores 8`, or `ocr.read_files(paths, cores=8)`. That many pages are read at the same time, each in its own process with its own copy of the models (about 0.9 GB of memory each, 1.1 GB with `quality="high"`). Without `--cores`, one page is read at a time and PyTorch spreads it over all cores. Times are in the tables above. In a script on Windows or macOS, call `read_files` with `cores` under `if __name__ == "__main__":`.
+To read many pages at once, give the number of cores: `samocr *.png --cores 8`, or `ocr.read_files(paths, cores=8)`. That many pages are read at the same time, each in its own process with its own copy of the models (about 0.9 GB of memory each). Without `--cores`, one page is read at a time and PyTorch spreads it over all cores. Times are in the tables above. In a script on Windows or macOS, call `read_files` with `cores` under `if __name__ == "__main__":`.
 
 ## Models
 
@@ -99,7 +93,6 @@ To read many pages at once, give the number of cores: `samocr *.png --cores 8`, 
 |---|---|---|
 | `detector.pt` | line detector, 0.6 M parameters | 1.3 MB |
 | `recognizer.pt` | line recognizer, 9.0 M parameters | 18.1 MB |
-| `recognizer_high.pt` | larger line recognizer for `quality="high"`, 27.1 M parameters (downloaded when first used) | 54.2 MB |
 | `char_counts.npz` | character n-gram counts | 52.7 MB |
 | `words.npz` | word list with frequencies | 1.7 MB |
 
