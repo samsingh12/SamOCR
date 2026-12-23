@@ -1,5 +1,3 @@
-"""Word boxes: where each word of a line lies, from the recognizer's letter places and the ink of the line image."""
-
 from __future__ import annotations
 
 import difflib
@@ -16,9 +14,6 @@ LEAST_CONTRAST = 0.15
 
 @dataclass
 class Glyphs:
-    """What the recognizer saw in one line image, in columns of that image as it read it: the text, each character's centre and
-    probability, which columns hold ink, and how many columns of the cut line each of these columns stands for."""
-
     text: str
     centers: np.ndarray
     probs: np.ndarray
@@ -27,7 +22,6 @@ class Glyphs:
 
 
 def ink_columns(image: np.ndarray) -> np.ndarray:
-    """Columns of a line image (ink near 1, paper near 0) that hold ink in the band of the line itself, above and below left out."""
     h = image.shape[0]
     band = image[int(BAND[0] * h):max(int(BAND[0] * h) + 1, int(BAND[1] * h))]
     if band.size == 0:
@@ -39,7 +33,6 @@ def ink_columns(image: np.ndarray) -> np.ndarray:
 
 
 def letter_map(read: str, text: str) -> list[int | None]:
-    """For each character of `text`, the character of `read` it stands for, or None for one added after reading (a tick-box sign)."""
     out: list[int | None] = [None] * len(text)
     for op, a0, a1, b0, b1 in difflib.SequenceMatcher(None, read, text, autojunk=False).get_opcodes():
         if op == "equal" or (op == "replace" and a1 - a0 == b1 - b0):
@@ -49,14 +42,12 @@ def letter_map(read: str, text: str) -> list[int | None]:
 
 
 def spacing(glyphs: Glyphs) -> float:
-    """The usual distance between neighbouring letters of a word."""
     steps = [glyphs.centers[k + 1] - glyphs.centers[k] for k in range(len(glyphs.text) - 1)
              if not glyphs.text[k].isspace() and not glyphs.text[k + 1].isspace()]
     return float(np.median(steps)) if steps else 13.0
 
 
 def ink_runs(ink: np.ndarray) -> list[tuple[int, int]]:
-    """Start and end of each run of ink columns."""
     cols = np.flatnonzero(ink)
     if not cols.size:
         return []
@@ -65,9 +56,6 @@ def ink_runs(ink: np.ndarray) -> list[tuple[int, int]]:
 
 
 def extents(glyphs: Glyphs, groups: list[list[int]], step: float) -> list[tuple[float, float]]:
-    """Left and right edge of each group of letters (the words in reading order). Each run of ink goes to the group with most letter
-    centres in it (the nearer one if even), is cut halfway when two groups have two or more letters in it (touching words), and an ink run
-    without a centre goes to the nearest group within REACH letters. A group with no ink keeps half a letter around its centres."""
     centers = [glyphs.centers[g] for g in groups]
     lo, hi = [float(c.min()) for c in centers], [float(c.max()) for c in centers]
     got = [[np.inf, -np.inf] for _ in groups]
@@ -95,9 +83,6 @@ def extents(glyphs: Glyphs, groups: list[list[int]], step: float) -> list[tuple[
 
 
 def spans(glyphs: Glyphs, text: str) -> list[tuple[int, int, float | None, float | None, float | None]]:
-    """Each word of `text`, a line's final text, as (start, end, left, right, confidence): left and right in columns of the cut line,
-    confidence the mean probability of its letters. A word with no letter the recognizer read (a tick-box sign) gets None for the last
-    three."""
     places = letter_map(glyphs.text, text)
     found = []
     for m in re.finditer(r"\S+", text):

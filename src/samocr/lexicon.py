@@ -20,8 +20,6 @@ def fold(c: str) -> int:
 
 
 class Lexicon:
-    """A word list with frequencies, searched by edit distance (a change of case costs half an edit)."""
-
     def __init__(self, path: str | Path):
         data = np.load(path)
         words, freqs = str(data["words"]).split("\n"), data["uses"]
@@ -71,9 +69,6 @@ class Lexicon:
         return found
 
     def correct(self, text: str, logp: torch.Tensor, alphabet: str, positions: np.ndarray | None = None) -> str:
-        """Replace uncertain words of three letters or more by likelier dictionary words.
-
-        With `positions` (the first step of each character of `text`), each word is scored on its own steps only."""
         local = positions is not None and len(positions) == len(text)
         best_steps = logp.argmax(-1).numpy() if local else None
         tokens, out, current, start = text.split(" "), text.split(" "), None, 0
@@ -103,7 +98,6 @@ class Lexicon:
 
 
 def word_steps(positions: np.ndarray, best: np.ndarray, text: str, offset: int, length: int, steps: int, alphabet: str) -> tuple[int, int]:
-    """The steps between the character before a word and the character after it."""
     lo = 0
     if offset:
         lo, previous = int(positions[offset - 1]) + 1, alphabet.index(text[offset - 1]) + 1

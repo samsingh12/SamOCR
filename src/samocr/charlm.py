@@ -23,8 +23,6 @@ def fnv_hash(s: str) -> int:
 
 
 class CharNgram:
-    """Character n-gram counts stored as sorted 64-bit hashes, with interpolated log probabilities."""
-
     def __init__(self, path: str | Path):
         data = np.load(path)
         self.total = int(data["n"])
@@ -56,7 +54,6 @@ def logaddexp(a: float, b: float) -> float:
 
 
 def beam_search(ids: np.ndarray, logps: np.ndarray, alphabet: str, lm: CharNgram) -> str:
-    """CTC prefix beam search over each step's top classes (0 is blank), scored with the character n-gram model."""
     beams: dict[str, tuple[float, float, float]] = {"": (0.0, NEG_INF, 0.0)}
     for step_ids, step_logps in zip(ids.tolist(), logps.tolist()):
         if step_ids[0] == 0 and step_logps[0] > -0.0005:
@@ -89,7 +86,6 @@ def beam_search(ids: np.ndarray, logps: np.ndarray, alphabet: str, lm: CharNgram
 
 
 def align(text: str, logp: np.ndarray, alphabet: str) -> np.ndarray:
-    """Viterbi alignment of `text` to CTC log probabilities; returns the first step of each character."""
     steps = len(logp)
     labels = [0]
     for c in text:

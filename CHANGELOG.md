@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.5
+
+- Scan to HTML: `--html` writes a scan or PDF as a web page with its headings, paragraphs, lists, tables and pictures. Three examples in `examples`.
+- New light and standard recognizers, fine-tuned on more made-up pages (tick boxes, units and formulas, numbers, single table cells) and handwriting. On 100 made-up filled forms, 97.6% (light) and 99.7% (standard) of the 372 tick boxes are read in the right state, against 85.5% and 92.7%, and none wrong. Units and formulas such as mL or CuSO4, on made-up pages not used in training, are read exactly 91.6% of the time by both, against 75.6% and 76.0%. On 3,636 made-up table cells with wide gaps, light reads 98.8% right (96.9%) and drops the first character of 3 cells, one a minus sign (27, 13 of them minus signs); standard reads 99.2% right (97.8%) and drops one minus sign (none). On 290 DocLayNet test pages, word F1 clean, on good scans and on poor scans: light 94.8, 94.9 and 88.5 (94.7, 94.8 and 87.9), standard 94.8, 94.9 and 89.1 (94.7, 94.9 and 88.3). On the 172 GNHK test photos, light reads 85.1% of handwritten entries right (85.1%) and standard 86.1% (84.6%). Seconds a page on one core: light 1.4, 1.4 and 1.9, standard 1.6, 1.6 and 2.1.
+- The large recognizer is unchanged (the one in 0.1.3): word F1 95.1, 95.1 and 90.3 on the same pages (95.0, 95.1 and 90.2), 86.4% of handwritten entries read right (86.4%).
+- Rows whose words stand far apart, as in tables: two overlapping line pieces no longer read the same words twice ("Qty Pr Price"). On 18 made-up table pages with wide gaps, every word comes out exactly once on 17 with large and standard and on 15 with light, against 10 of 18 with 0.1.4.
+- Tick boxes the box finder misses take their state from the ink inside them, and a box sign is never dropped as a piece read twice unless the other piece is a box sign too. With 0.1.4's recognizers the 100 forms are read as before. On a line with a tick box, runs of spaces become one space and spaces at the ends are dropped ("☑  Check" had two).
+- Docstrings only on `OCR` and its read methods.
+- New model files (`models-v4`): the light and standard recognizers. The line detector, the large and edge recognizers, the letter counts and the word list are unchanged and are copied from an earlier download when there is one.
+
 ## 0.1.4
 
 - Three recognizer sizes, chosen with `OCR(quality=...)` or `--quality`: `light` (2.9 M weights), `standard` (3.8 M, the new default) and `large` (9.0 M, the recognizer of 0.1.3). **To keep the results of 0.1.3, use `quality="large"`.** On 290 DocLayNet test pages, word F1 clean, on good scans and on poor scans: light 94.7, 94.8 and 87.9, standard 94.7, 94.9 and 88.3, large 95.0, 95.1 and 90.2. Seconds a page on one core: light 1.4, 1.4 and 1.9, standard 1.6, 1.6 and 2.2, large 2.8, 2.8 and 3.2. On 100 made-up filled forms, 85.5%, 92.7% and 95.7% of tick boxes are read in the right state. On the 172 GNHK test photos, 85.1%, 84.6% and 86.4% of handwritten entries are read right. The light and large files are downloaded the first time they are used.

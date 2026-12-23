@@ -34,8 +34,6 @@ class ConvBlock(nn.Module):
 
 
 class ThinBlock(nn.Module):
-    """A ConvBlock with depthwise-separable convolutions: a 3x3 filter on each channel, then a 1x1 mix of the channels."""
-
     def __init__(self, channels: int):
         super().__init__()
 
@@ -133,7 +131,6 @@ def line_width(image: np.ndarray) -> int:
 
 
 def width_batches(widths: list[int], batch_size: int) -> list[list[int]]:
-    """Group line indices so that no line in a batch is much wider than the narrowest one."""
     batches: list[list[int]] = []
     for i in sorted(range(len(widths)), key=widths.__getitem__):
         if batches and len(batches[-1]) < batch_size and widths[i] <= widths[batches[-1][0]] * WIDTH_SPREAD:
@@ -151,8 +148,6 @@ def greedy_decode(best: np.ndarray, prob: np.ndarray, alphabet: str) -> tuple[st
 
 
 class Recognizer:
-    """Reads cropped text-line images with a CTC model, an optional character n-gram model and an optional word list."""
-
     def __init__(self, path: str | Path, char_counts: str | Path | None = None, lexicon: str | Path | None = None,
                  device: str = "cpu", batch_size: int = 16):
         checkpoint = torch.load(path, map_location=device, weights_only=True)
@@ -176,12 +171,10 @@ class Recognizer:
         return text, confidence, positions
 
     def recognize(self, images: list[np.ndarray]) -> list[tuple[str, float]]:
-        """Return (text, confidence) for each grayscale line image."""
         return [(text, confidence) for text, confidence, *_ in self.read(images)]
 
     @torch.no_grad()
     def read(self, images: list[np.ndarray]) -> list[tuple[str, float, Glyphs]]:
-        """Return (text, confidence, where the letters were read) for each grayscale line image."""
         nothing = Glyphs("", np.zeros(0), np.zeros(0), np.zeros(0, bool))
         results: list[tuple[str, float, Glyphs]] = [("", 0.0, nothing)] * len(images)
         for part in width_batches([line_width(image) for image in images], self.batch_size):
@@ -202,7 +195,6 @@ class Recognizer:
         return results
 
     def _glyphs(self, result: tuple[str, float, np.ndarray], probs: np.ndarray, image: np.ndarray, width: int, crop_width: int) -> Glyphs:
-        """Each character's frame, centre and probability, and the ink columns of the line image as the network saw it."""
         text, positions = result[0], np.asarray(result[2], int)
         if len(positions) != len(text):
             positions = positions[np.round(np.linspace(0, len(positions) - 1, len(text))).astype(int)] if len(positions) else np.zeros(len(text), int)

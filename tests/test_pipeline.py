@@ -238,3 +238,52 @@ def test_the_large_recognizer_is_copied_from_an_older_set_that_had_it_as_recogni
 def test_an_unknown_quality_is_refused(model_folder):
     with pytest.raises(ValueError):
         OCR(model_folder, quality="high")
+
+
+def test_a_piece_read_twice_where_two_lines_of_a_row_overlap_is_kept_once():
+    item = P.Line("Item", (59, 390, 136, 434), 1.0, 3, words=[P.Word("Item", (59, 390, 136, 430), 1.0)])
+    qty = P.Line("Qty Pr", (128, 383, 281, 433), 0.99, 3, words=[P.Word("Qty", (150, 390, 210, 430), 0.99), P.Word("Pr", (262, 390, 281, 430), 0.6)])
+    price = P.Line("Price", (262, 387, 343, 433), 1.0, 3, words=[P.Word("Price", (262, 390, 343, 430), 1.0)])
+    out = P.read_once([item, qty, price])
+    assert [line.text for line in out] == ["Item", "Qty", "Price"]
+    assert out[1].box == (150, 383, 210, 433) and [w.text for w in out[1].words] == ["Qty"]
+    paper = P.Line("Paper", (59, 500, 163, 543), 1.0, 4, words=[P.Word("Paper", (59, 500, 163, 540), 1.0)])
+    tail = P.Line("or", (144, 495, 163, 543), 0.9, 4, words=[P.Word("or", (144, 500, 163, 540), 0.9)])
+    assert [line.text for line in P.read_once([paper, tail])] == ["Paper"]
+    assert P.read_once([item, price]) == [item, price]
+    below = P.Line("Pr", (262, 405, 281, 445), 0.6, 4, words=[P.Word("Pr", (262, 410, 281, 445), 0.6)])
+    assert [line.text for line in P.read_once([price, below])] == ["Price", "Pr"]
+
+
+def test_a_box_sign_inside_a_word_of_the_line_beside_it_is_not_a_piece_read_twice():
+    def wire() -> P.Line:
+        return P.Line("\u2610 Wire", (426, 919, 526, 942), 0.9, 34, words=[P.Word("\u2610", (426, 919, 432, 942), 0.61), P.Word("Wire", (488, 919, 526, 942), 0.97)])
+
+    ach = P.Line("Method ACH", (279, 920, 431, 941), 1.0, 34, words=[P.Word("Method", (279, 920, 345, 941), 1.0), P.Word("ACH", (365, 920, 431, 941), 1.0)])
+    assert [line.text for line in P.read_once([ach, wire()])] == ["Method ACH", "\u2610 Wire"]
+    again = P.Line("\u2610", (426, 919, 434, 942), 0.5, 34, words=[P.Word("\u2610", (426, 919, 434, 942), 0.5)])
+    assert [line.text for line in P.read_once([wire(), again])] == ["\u2610 Wire"]
+    junk = P.Line("Type \ufffd", (150, 602, 231, 629), 1.0, 17, words=[P.Word("Type", (150, 602, 194, 629), 1.0), P.Word("\ufffd", (217, 602, 231, 629), 0.37)])
+    ticked = P.Line("\u2611 Corporation", (217, 603, 361, 628), 1.0, 17,
+                    words=[P.Word("\u2611", (217, 603, 238, 628), 0.31), P.Word("Corporation", (250, 603, 361, 628), 1.0)])
+    assert [line.text for line in P.read_once([junk, ticked])] == ["Type", "\u2611 Corporation"]
+
+
+def test_a_box_sign_with_no_square_found_takes_its_state_from_the_page_or_is_left_out():
+    from samocr.boxes import EMPTY, OWN, TICKED
+    from samocr.pipeline import settle
+    from samocr.words import Glyphs
+
+    def page(ticked):
+        out = np.full((300, 600), 255, np.uint8)
+        if ticked is not None:
+            out[104:136, 114:117] = out[104:136, 143:146] = out[104:107, 114:146] = out[133:136, 114:146] = 0
+            if ticked:
+                out[110:130, 120:140] = 0
+        return out
+
+    glyphs = Glyphs("\u2610 Yes", np.array([40.0, 52, 60, 68, 76]), np.ones(5), np.zeros(320, bool))
+    box = (100, 100, 400, 140)
+    assert settle(OWN + " Yes", glyphs, box, 0.0, page(True), False) == TICKED + " Yes"
+    assert settle(OWN + " Yes", glyphs, box, 0.0, page(False), False) == EMPTY + " Yes"
+    assert settle(OWN + " Yes", glyphs, box, 0.0, page(None), False) == "Yes"

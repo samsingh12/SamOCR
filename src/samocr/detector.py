@@ -85,7 +85,6 @@ class LineDetector(nn.Module):
 
 
 def components(mask: np.ndarray) -> list[tuple[int, int, int, int, int, float, float]]:
-    """Connected regions as (x0, y0, x1, y1, area, slope, middle) with the slope and the height at half width of a line fitted through each."""
     parent: list[int] = []
 
     def find(i: int) -> int:
@@ -136,19 +135,11 @@ def components(mask: np.ndarray) -> list[tuple[int, int, int, int, int, float, f
 
 
 def alone(scores: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> bool:
-    """Whether a small region stands by itself, as a lone digit in a table cell does: no other patch of the score map reaching ALONE_SCORE within
-    ALONE_ROWS rows above or below and ALONE_COLUMNS columns to either side. Pieces of text printed sideways, such as a copyright line up the
-    margin, come in columns of such patches."""
     window = scores[max(0, y0 - ALONE_ROWS):y1 + ALONE_ROWS + 1, max(0, x0 - ALONE_COLUMNS):x1 + ALONE_COLUMNS + 1]
     return len(components(window >= ALONE_SCORE)) <= 1
 
 
 def lines_from_maps(scores: np.ndarray, heights: np.ndarray, threshold: float = THRESHOLD) -> list[tuple[Box, float]]:
-    """Each line's box as if it were level, and its slope (0 for lines that rise or fall by less than DRIFT of their height).
-
-    A sloping line's box spans the same columns as the line; its vertical middle is the line's at half width. A region of fewer than
-    SMALL_AREA cells, such as a lone digit in a table cell, is kept only where its score reaches SMALL_PEAK.
-    """
     lines = []
     for x0, y0, x1, y1, area, slope, center in components(scores >= threshold):
         if area < MIN_AREA:
@@ -170,8 +161,6 @@ def lines_from_maps(scores: np.ndarray, heights: np.ndarray, threshold: float = 
 
 
 def tilt_from_maps(scores: np.ndarray, threshold: float = THRESHOLD) -> float:
-    """The angle in degrees by which the text lines fall to the right (positive) or rise; 0 unless the long line-shaped regions add up to
-    TILT_EVIDENCE page widths (on a photograph a line or two of texture can look like slanted text)."""
     long = [(b[5], b[2] - b[0] + 1) for b in components(scores >= threshold) if b[2] - b[0] >= TILT_SPAN * (b[4] / (b[2] - b[0] + 1))]
     if not long:
         return 0.0
@@ -184,7 +173,6 @@ def tilt_from_maps(scores: np.ndarray, threshold: float = THRESHOLD) -> float:
 
 @torch.inference_mode()
 def score_maps(model: LineDetector, page: np.ndarray, scale: float = TRAIN_SCALE) -> tuple[np.ndarray, np.ndarray, float]:
-    """Text and height maps of a grayscale page image (dark text on white) rendered at `scale` pixels per point, and the resize factor."""
     factor = TRAIN_SCALE / scale
     image = Image.fromarray(page)
     if abs(factor - 1) > 0.02:
@@ -204,7 +192,6 @@ def score_maps(model: LineDetector, page: np.ndarray, scale: float = TRAIN_SCALE
 
 
 def text_height(scores: np.ndarray, heights: np.ndarray, threshold: float = THRESHOLD) -> float:
-    """The usual line height in pixels of the image the maps were made from; 0 where no text was found."""
     found = heights[scores >= threshold]
     return float(np.exp(np.median(found))) * STRIDE if len(found) >= MIN_AREA else 0.0
 
@@ -215,5 +202,4 @@ def boxes_from_maps(scores: np.ndarray, heights: np.ndarray, factor: float, page
 
 
 def detect(model: LineDetector, page: np.ndarray, scale: float = TRAIN_SCALE) -> list[tuple[Box, float]]:
-    """Find text lines on a grayscale page image (dark text on white) rendered at `scale` pixels per point."""
     return boxes_from_maps(*score_maps(model, page, scale), page)

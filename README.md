@@ -18,9 +18,9 @@ A small convolutional network finds the text lines and a CTC transformer reads e
 
 | Word F1 | Clean | Good scan | Poor scan |
 |---|---|---|---|
-| SamOCR light | 94.7 | 94.8 | 87.9 |
-| SamOCR standard | 94.7 | 94.9 | 88.3 |
-| SamOCR large | **95.0** | **95.1** | **90.2** |
+| SamOCR light | 94.8 | 94.9 | 88.5 |
+| SamOCR standard | 94.8 | 94.9 | 89.1 |
+| SamOCR large | **95.1** | **95.1** | **90.3** |
 | RapidOCR | 92.8 | 93.2 | 83.1 |
 | Tesseract | 91.8 | 91.8 | 74.8 |
 
@@ -29,7 +29,7 @@ Seconds a page on one core of a Ryzen 7 5800X3D, 47 or 48 of those pages at each
 | Seconds per page | Clean | Good scan | Poor scan |
 |---|---|---|---|
 | SamOCR light | 1.4 | 1.4 | 1.9 |
-| SamOCR standard | 1.6 | 1.6 | 2.2 |
+| SamOCR standard | 1.6 | 1.6 | 2.1 |
 | SamOCR large | 2.8 | 2.8 | 3.2 |
 | RapidOCR | 4.5 | 4.7 | 3.2 |
 | Tesseract | **0.5** | **0.6** | **0.4** |
@@ -48,9 +48,9 @@ Tesseract is much faster. All three SamOCR sizes are more accurate, most of all 
 
 | Word F1 | Straight | 3° | 5° | 8° | 12° | -8° | Photo |
 |---|---|---|---|---|---|---|---|
-| SamOCR 0.1.4 light | 94.6 | 94.4 | 94.5 | 94.5 | 94.5 | 94.5 | 94.4 |
-| SamOCR 0.1.4 standard | 94.7 | **94.5** | 94.6 | **94.6** | 94.5 | 94.5 | 94.5 |
-| SamOCR 0.1.4 large | **95.1** | 94.4 | **94.9** | **94.6** | **94.8** | **94.7** | **95.1** |
+| SamOCR 0.1.5 light | 94.8 | 94.5 | 94.6 | **94.6** | 94.7 | 94.6 | 94.6 |
+| SamOCR 0.1.5 standard | 94.8 | **94.7** | 94.6 | **94.6** | 94.7 | 94.6 | 94.7 |
+| SamOCR 0.1.5 large | **95.1** | 94.4 | **94.9** | **94.6** | **94.8** | **94.8** | **95.1** |
 | SamOCR 0.1.2 | 94.9 | 82.4 | 75.2 | 68.3 | 60.5 | 63.8 | 65.3 |
 | RapidOCR | 93.0 | 93.0 | 93.3 | 93.3 | 92.8 | 93.3 | 93.4 |
 | Tesseract | 91.7 | 80.4 | 63.7 | 35.9 | 13.0 | 47.4 | 36.5 |
@@ -61,8 +61,8 @@ The 172 phone photos of the GNHK test set: notes, letters, lists and forms from 
 
 | GNHK test photos | Handwritten entries read right | Printed entries read right | Neighbours kept |
 |---|---|---|---|
-| SamOCR light | 85.1% | 91.2% | 77.5% |
-| SamOCR standard | 84.6% | 91.5% | 76.9% |
+| SamOCR light | 85.1% | 91.4% | 77.0% |
+| SamOCR standard | 86.1% | 91.5% | 78.7% |
 | SamOCR large | **86.4%** | 91.2% | **79.5%** |
 | RapidOCR | 73.3% | **92.9%** | 66.8% |
 
@@ -75,13 +75,14 @@ New in 0.1.4, the recognizer comes in three sizes. Pick one with `--quality ligh
 | Recognizer weights | 2.9 M | 3.8 M | 9.0 M |
 | Model file | 5.8 MB | 7.6 MB | 18.1 MB |
 | Seconds a page, good scan | **1.4** | 1.6 | 2.8 |
-| Word F1, good scan | 94.8 | 94.9 | **95.1** |
-| Word F1, poor scan | 87.9 | 88.3 | **90.2** |
-| Tick boxes read right | 85.5% | 92.7% | **95.7%** |
+| Word F1, good scan | 94.9 | 94.9 | **95.1** |
+| Word F1, poor scan | 88.5 | 89.1 | **90.3** |
+| Tick boxes read right | 97.6% | **99.7%** | 95.7% |
+| Units and formulas read exactly | **91.6%** | **91.6%** | 88.9% |
 
-Times and word F1 are from the test pages above, tick boxes from 100 made-up filled forms (372 boxes).
+Times and word F1 are from the test pages above, tick boxes from 100 made-up filled forms (372 boxes), units and formulas such as mL or CuSO4 from 225 on made-up pages that were not used in training. The forms also helped me choose the 0.1.5 recognizers, so their tick-box numbers may be a bit generous.
 
-Large is the recognizer of 0.1.3, so choose it to keep the results of 0.1.3. It is also the one for poor scans, numbers and forms with tick boxes. Standard is the default now: it takes 30 to 43% less time a page than large and is a little less accurate, mostly on poor scans. Light takes another 10 to 13% less time, but it misses about 1 in 7 tick boxes and reads fewer lines on badly damaged photos. Light and large are downloaded the first time you use them.
+Large is the recognizer of 0.1.3, so choose it to keep the results of 0.1.3. It is still the best on poor scans and handwriting. Standard is the default: it takes 34 to 43% less time a page than large and is a little less accurate on poor scans, and since 0.1.5 it reads tick boxes, units and table cells better than large. Light takes another 10 to 13% less time and reads tick boxes nearly as well as standard. Light and large are downloaded the first time you use them.
 
 ## Install
 
@@ -116,6 +117,16 @@ for line in ocr.read_file("page.png")[0]:
 - Very unsure lines, mostly marks and picture texture, are left out (`--keep-unsure` or `OCR(keep_unsure=True)` keeps them). Page numbers at the top and bottom edge get a second look by another recognizer (`--no-edge-check` or `OCR(edge_check=False)` turns it off).
 - `samocr *.png --cores 8` or `ocr.read_files(paths, cores=8)` reads 8 pages at once, with about 0.9 GB of memory each. On Windows and macOS call it under `if __name__ == "__main__":` in a script.
 
+## Scan to HTML
+
+`--html` writes each scan as a web page that keeps its headings, paragraphs, lists, tables and pictures:
+
+```
+samocr scan.pdf --html
+```
+
+The `examples` folder has three scans and the pages made from them. More details in the next release.
+
 ## Models
 
 | file | what it is | size |
@@ -147,6 +158,7 @@ Without `char_counts.npz` or `words.npz` you get the plain network output.
 - Marking crossed-out words: a small network found 87% of strokes drawn through printed lines, but in real handwriting (GNHK test photos) only 12 of 131 crossed-out words, and it marked 23 of every 1,000 plain words. Off for now.
 - A second test for tick boxes with thick borders: it found 30 more boxes but read most of them as ticked. Not taken.
 - A smaller second reader for page numbers at the edges (7.4 MB against 18.1 MB): it left out more invented lines (101 against 75) but also more real ones (11 against 3, six of them page numbers). The bigger one stayed.
+- Plain paper added around each line, so that a minus sign or a first letter at the very edge of a table cell is not lost: worse with every size (with a standard-size recognizer, 98.4% of 3,636 made-up cells read right fell to 95.5%). The 0.1.5 recognizers were trained on made-up table cells instead.
 - The lighter line detector in 0.1.3 (0.6 M weights, down from 1.4 M) missed page numbers printed in grey or dark boxes: 160 of 252 on made-up pages. The 0.1.4 detector was trained also on page numbers in shapes and reads 199.
 
 ## Custom models

@@ -8,7 +8,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-MODEL_VERSION = "models-v3"
+MODEL_VERSION = "models-v4"
 REPOSITORY = "samsingh12/SamOCR"
 FILES = ("detector.pt", "recognizer.pt", "char_counts.npz", "words.npz")
 
@@ -57,7 +57,6 @@ def reuse(name: str, target: Path, expected: str | None) -> bool:
 
 
 def fetch(name: str) -> Path:
-    """The cached copy of a model file that only some uses need, downloaded the first time it is asked for."""
     path, expected = cache_dir() / name, manifest().get(name)
     if not path.exists() or (expected and sha256(path) != expected):
         reuse(name, path, expected) or download(name, path, expected)
@@ -65,7 +64,6 @@ def fetch(name: str) -> Path:
 
 
 def model_dir() -> Path:
-    """Return a folder holding the model files, downloading any that are missing."""
     local = os.environ.get("SAMOCR_MODELS")
     if local:
         return Path(local)

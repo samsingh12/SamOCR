@@ -1,4 +1,3 @@
-"""Tick boxes on a page picture: small squares with four thin sides and clear paper around them, and whether they are marked."""
 from __future__ import annotations
 
 import numpy as np
@@ -24,9 +23,15 @@ ROUND_SIZE = 0.1
 ROUND = 0.5
 WORK_SCALE = 2.0
 MIN_SCALE = 1.4
-TICKED, EMPTY = "\u2611", "\u2610"
-SIGNS = set("\u25a1\u2610\u2611\u2612\u25a0\u53e3\u56fd\u56fe\u5188\u5708\u56de\ufffd")
+TICKED, EMPTY, OWN = "\u2611", "\u2610", "\ue000"
+OWNED = {ord(c): OWN for c in "\u2610\u25a1\u2611\u2612"}
+SIGNS = set("\ue000\u25a1\u2610\u2611\u2612\u25a0\u53e3\u56fd\u56fe\u5188\u5708\u56de\ufffd")
 NEAR = 3
+LOOK_SIZE = 24
+LOOK_SIDES = (0.3, 2.2)
+LOOK_SHAPE = (0.5, 2.0)
+LOOK_DEPTH = 0.35
+LOOK_GAP = 0.06
 JUNK = set("Xx1Il|[]()_-oO0")
 SPILL = "xXeMmCc/|[]()_-.,'`~"
 DIGITS = "0123456789"
@@ -44,10 +49,6 @@ def _ink(gray: np.ndarray) -> np.ndarray:
 
 
 def find(gray: np.ndarray, scale: float) -> list[dict]:
-    """Boxes on a grayscale page with `scale` pixels a point, as {"box": (x0, y0, x1, y1) in pixels, "checked", "ink", "full", "twin"}.
-
-    Pictures coarser than MIN_SCALE are not searched: there a box is no larger than the holes of letters.
-    """
     if scale < MIN_SCALE:
         return []
     if scale > WORK_SCALE * 1.1:
@@ -113,9 +114,6 @@ def find(gray: np.ndarray, scale: float) -> list[dict]:
 
 
 def bowl(full: np.ndarray, x: int, y: int, s: int, clear: int = 0) -> bool:
-    """Whether a square is the bowl of a large bold letter (b, d, p, o) rather than a drawn box: its sides are thick, so that the bands just inside them
-    (from BAND[0] to BAND[1] of its size in) are inked along at least three sides, while its middle is clear (a box filled in by pen has ink there too).
-    With clear paper on all four sides it must also be round inside: ink in the corners just within the bands, where a bold drawn box is square and clear."""
     a, c = max(1, round(BAND[0] * s)), max(2, round(BAND[1] * s))
     if s - 2 * c < 1:
         return False
@@ -136,7 +134,6 @@ def bowl(full: np.ndarray, x: int, y: int, s: int, clear: int = 0) -> bool:
 
 
 def twins(a: tuple[float, ...], b: tuple[float, ...]) -> bool:
-    """Whether two boxes of one size stand in one row or column, a few sizes apart, as a form's options do."""
     s = a[2] - a[0]
     dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
     return abs(b[2] - b[0] - s) <= SAME and min(dx, dy) <= 0.3 * s and s < dx + dy <= TWIN * s
@@ -152,10 +149,6 @@ def tokens(text: str) -> list[tuple[int, int]]:
 
 
 def place(text: str, box: tuple[float, ...], found: dict) -> tuple[int, int, str] | None:
-    """The part of a line's text that a box found in its picture was read as (start, end), and what goes after the box sign.
-
-    Where the line has no sign for it, only a box with another like it in its row or column is written in.
-    """
     square = found["box"]
     s = square[2] - square[0]
     middle = (square[0] + square[2]) / 2
@@ -186,18 +179,15 @@ def place(text: str, box: tuple[float, ...], found: dict) -> tuple[int, int, str
 
 
 def mark(text: str, box: tuple[float, ...], squares: list[dict]) -> str:
-    """A line's text with each box in it written as a ticked or empty box sign."""
     for square in sorted(squares, key=lambda b: -b["box"][0]):
         spot = place(text, box, square)
         if spot:
             a, b, after = spot
             text = text[:a] + (TICKED if square["checked"] else EMPTY) + after + text[b:]
-    return tidy(text)
+    return tidy(" ".join(text.split()))
 
 
 def tidy(text: str) -> str:
-    """Drops what a tick reaching out of its box was read as: one stray sign after a box before the option's word (a digit only after a ticked one), and a stray
-    letter just before a box."""
     words = text.split()
     out = []
     for k, w in enumerate(words):
@@ -210,7 +200,6 @@ def tidy(text: str) -> str:
 
 
 def on_line(box: tuple[float, ...], squares: list[dict]) -> list[dict]:
-    """The boxes standing in a line's row: inside it, or just before its start."""
     out = []
     for square in squares:
         s = square["box"][2] - square["box"][0]
@@ -218,3 +207,83 @@ def on_line(box: tuple[float, ...], squares: list[dict]) -> list[dict]:
         if box[1] <= y <= box[3] and box[0] - 2 * s <= x <= box[2]:
             out.append(square)
     return out
+
+
+def look(gray: np.ndarray, cx: float, cy: float, h: float) -> bool | None:
+    if h < 10:
+        return None
+    x0, y0 = max(0, int(cx - h)), max(0, int(cy - h))
+    x1, y1 = min(gray.shape[1], int(cx + h) + 1), min(gray.shape[0], int(cy + h) + 1)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return None
+    win = gray[y0:y1, x0:x1].astype(np.float32)
+    ink = np.abs(win - np.median(win)) > 55
+    f = max(1, round(h / LOOK_SIZE))
+    hh, ww = ink.shape[0] // f * f, ink.shape[1] // f * f
+    labels = _label(ink[:hh, :ww].reshape(hh // f, f, ww // f, f).any(axis=(1, 3)))
+    px, py, best = (cx - x0) / f, (cy - y0) / f, None
+    for k in np.unique(labels[labels > 0]):
+        ys, xs = np.nonzero(labels == k)
+        bx, by, w, t = int(xs.min()), int(ys.min()), int(xs.max() - xs.min()) + 1, int(ys.max() - ys.min()) + 1
+        if not (bx <= px <= bx + w and by <= py <= by + t):
+            continue
+        if min(w, t) < LOOK_SIDES[0] * h / f or max(w, t) > LOOK_SIDES[1] * h / f or not LOOK_SHAPE[0] <= w / t <= LOOK_SHAPE[1]:
+            continue
+        if best is None or w * t < best[2] * best[3]:
+            best = (bx, by, w, t)
+    if best is None:
+        return None
+    bx, by, w, t = best
+    ys, xs = np.nonzero(ink[by * f:(by + t) * f, bx * f:(bx + w) * f])
+    X, Y, W, T = bx * f + int(xs.min()), by * f + int(ys.min()), int(xs.max() - xs.min()) + 1, int(ys.max() - ys.min()) + 1
+    square = ink[Y:Y + T, X:X + W]
+    a, b, c, d = int(0.2 * T), max(int(0.2 * T) + 1, int(0.8 * T)), int(0.2 * W), max(int(0.2 * W) + 1, int(0.8 * W))
+    left = _depth(square[a:b, :W // 2], int(LOOK_DEPTH * W))
+    right = _depth(square[a:b, ::-1][:, :W // 2], int(LOOK_DEPTH * W))
+    top = _depth(square[:T // 2, c:d].T, int(LOOK_DEPTH * T))
+    bottom = _depth(square[::-1][:T // 2, c:d].T, int(LOOK_DEPTH * T))
+    xa, xb = round(max(INNER * W, left + LOOK_GAP * W)), round(W - max(INNER * W, right + LOOK_GAP * W))
+    ya, yb = round(max(INNER * T, top + LOOK_GAP * T)), round(T - max(INNER * T, bottom + LOOK_GAP * T))
+    if xb - xa < 2 or yb - ya < 2:
+        return None
+    return bool(square[ya:yb, xa:xb].mean() >= MARK)
+
+
+def _label(mask: np.ndarray) -> np.ndarray:
+    h, w = mask.shape
+    far = h * w + 1
+    labels = np.where(mask, np.arange(1, h * w + 1).reshape(h, w), 0)
+    while True:
+        padded = np.pad(np.where(mask, labels, far), 1, constant_values=far)
+        least = padded[1:-1, 1:-1].copy()
+        for dy in (0, 1, 2):
+            for dx in (0, 1, 2):
+                least = np.minimum(least, padded[dy:dy + h, dx:dx + w])
+        least = np.where(mask, least, 0)
+        if (least == labels).all():
+            return labels
+        labels = least
+
+
+def _depth(profiles: np.ndarray, limit: int) -> float:
+    firsts, seconds = [], []
+    for line in profiles:
+        k = 0
+        while k < 2 and k < len(line) and not line[k]:
+            k += 1
+        while k < len(line) and line[k]:
+            k += 1
+        g = k
+        while g < len(line) and not line[g]:
+            g += 1
+        e = g
+        while e < len(line) and line[e]:
+            e += 1
+        firsts.append(min(k, limit))
+        if g < len(line) and e <= limit:
+            seconds.append(e)
+    if not firsts:
+        return 0.0
+    if len(seconds) >= 0.7 * len(firsts) and np.percentile(seconds, 80) - np.percentile(seconds, 20) <= max(2.0, 0.08 * limit / LOOK_DEPTH):
+        return float(np.median(seconds))
+    return float(np.median(firsts))

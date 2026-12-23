@@ -14,7 +14,7 @@ from samocr.detector import Box, LineDetector, boxes_from_maps, score_maps, text
 from samocr.models import cache_dir, fetch, model_dir
 from samocr.order import reading_order
 from samocr.recognizer import Recognizer
-from samocr.words import Glyphs
+from samocr.words import Glyphs, letter_map
 from samocr.words import spans as word_spans
 
 PDF_DPI = 200
@@ -41,12 +41,12 @@ COUNTISH = re.compile(r"\d{1,3} ?[0oO]?f? ?\d{1,3}")
 SIGNS = (tick_boxes.TICKED, tick_boxes.EMPTY)
 KEEP_FIRST = True
 OVERLAP = 0.2
+DOUBLE = 0.5
 
 Point = tuple[float, float]
 
 
 def corners(box: Box, slope: float = 0.0) -> list[Point]:
-    """The corners from the top left, clockwise, of a line's box turned to its slope."""
     x0, y0, x1, y1 = box
     if not slope:
         return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
@@ -59,13 +59,11 @@ def corners(box: Box, slope: float = 0.0) -> list[Point]:
 
 
 def turn(page: np.ndarray, angle: float) -> np.ndarray:
-    """Turn a page counterclockwise by `angle` degrees; the new corners take the color of the paper."""
     image = Image.fromarray(page).rotate(angle, Image.BICUBIC, expand=True, fillcolor=int(np.median(page)))
     return np.ascontiguousarray(image)
 
 
 def turn_back(points: list[Point], angle: float, turned: tuple[int, ...], page: tuple[int, ...]) -> list[Point]:
-    """Points of a turned page (shape `turned`) in the coordinates of the page before `turn` (shape `page`)."""
     cos, sin = np.cos(np.radians(angle)), np.sin(np.radians(angle))
     out = []
     for x, y in points:
@@ -75,7 +73,6 @@ def turn_back(points: list[Point], angle: float, turned: tuple[int, ...], page: 
 
 
 def along(box: Box, slope: float, u: float, v: float) -> Point:
-    """A point of the line image `crop_line` cut for `box` (u: its column; v: 0 at the line's top, 1 at its bottom) on the page."""
     x0, y0, x1, y1 = box
     margin = MARGIN * (y1 - y0)
     if not slope:
@@ -87,11 +84,10 @@ def along(box: Box, slope: float, u: float, v: float) -> Point:
     return (c * u - s * t + (x0 + x1) / 2 - c * w / 2 + s * h / 2, s * u + c * t + (y0 + y1) / 2 - s * w / 2 - c * h / 2)
 
 
-def overlaps(a: Box, b: Box) -> bool:
-    """Whether two boxes share more than OVERLAP of the smaller one's area."""
+def overlaps(a: Box, b: Box, share: float = OVERLAP) -> bool:
     w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
     smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
-    return w > 0 and h > 0 and w * h > OVERLAP * smaller
+    return w > 0 and h > 0 and w * h > share * smaller
 
 
 def polygon_box(polygon: list[Point], shape: tuple[int, ...]) -> Box:
@@ -100,8 +96,6 @@ def polygon_box(polygon: list[Point], shape: tuple[int, ...]) -> Box:
 
 
 def line_words(text: str, glyphs: Glyphs, box: Box, slope: float, squares: list[dict]) -> list[tuple[str, list[Point], float]]:
-    """The words of a line's final text with their corners on the page and their confidence: a read word where its letters were read,
-    a tick-box sign on its box, anything else spread evenly along the line."""
     width, free, out = glyphs.scale * len(glyphs.ink), sorted(squares, key=lambda sq: sq["box"][0]), []
     for start, end, left, right, confidence in word_spans(glyphs, text):
         word = text[start:end]
@@ -155,9 +149,42 @@ class Line:
         return d
 
 
+def doubled(w: Word, i: int, v: Word, j: int) -> bool:
+    if not overlaps(w.box, v.box, DOUBLE):
+        return False
+    if w.text in tick_boxes.SIGNS:
+        states = (tick_boxes.TICKED, tick_boxes.EMPTY)
+        return v.text in tick_boxes.SIGNS and (v.text in states, v.confidence, -j) > (w.text in states, w.confidence, -i)
+    return (len(v.text), v.confidence, -j) > (len(w.text), w.confidence, -i)
+
+
+def read_once(lines: list[Line]) -> list[Line]:
+    gone: set[tuple[int, int]] = set()
+    for i, a in enumerate(lines):
+        for j, b in enumerate(lines):
+            if i == j or a.row != b.row or not overlaps(a.box, b.box, 0.0):
+                continue
+            for k, w in enumerate(a.words):
+                if (i, k) not in gone and any((j, m) not in gone and doubled(w, i, v, j) for m, v in enumerate(b.words)):
+                    gone.add((i, k))
+    out = []
+    for i, line in enumerate(lines):
+        kept = [w for k, w in enumerate(line.words) if (i, k) not in gone]
+        if len(kept) < len(line.words) and kept and line.text == " ".join(w.text for w in line.words):
+            box, polygon = line.box, line.polygon
+            if polygon == corners(box):
+                box = (min(w.box[0] for w in kept), box[1], max(w.box[2] for w in kept), box[3])
+                polygon = corners(box)
+            line = Line(" ".join(w.text for w in kept), box, line.confidence, line.row, polygon, kept)
+        if kept or not line.words:
+            out.append(line)
+    rows = {r: k for k, r in enumerate(sorted({line.row for line in out}))}
+    for line in out:
+        line.row = rows[line.row]
+    return out
+
+
 def unsure(line: Line, height: int) -> bool:
-    """A line read with little confidence and no sure word, most often marks or picture texture read as letters; short numbers near
-    the top or bottom edge are kept as page numbers."""
     if line.confidence >= UNSURE_BELOW or any(word.confidence >= SURE_WORD for word in line.words):
         return False
     _, y0, _, y1 = line.box
@@ -198,8 +225,22 @@ def image_dpi(image: Image.Image) -> float | None:
     return None
 
 
+def settle(text: str, glyphs: Glyphs, box: Box, slope: float, page: np.ndarray, tidy: bool) -> str:
+    places, out = letter_map(glyphs.text, text), []
+    for j, c in enumerate(text):
+        if c != tick_boxes.OWN:
+            out.append(c)
+            continue
+        state = None
+        if places[j] is not None:
+            x, y = along(box, slope, float(glyphs.centers[places[j]]) * glyphs.scale, 0.5)
+            state = tick_boxes.look(page, x, y, box[3] - box[1])
+        out.append("" if state is None else tick_boxes.TICKED if state else tick_boxes.EMPTY)
+    text = " ".join("".join(out).split())
+    return tick_boxes.tidy(text) if tidy else text
+
+
 def mark_boxes(texts: list[str], boxes: list[Box], squares: list[dict]) -> tuple[list[str], dict[int, list[dict]]]:
-    """Each tick box written into the text of the line whose row it stands in, as a ticked or empty box sign; also the boxes of each line."""
     if not squares:
         return texts, {}
     groups: dict[int, list[dict]] = {}
@@ -215,14 +256,12 @@ def mark_boxes(texts: list[str], boxes: list[Box], squares: list[dict]) -> tuple
 
 
 def runs(text: str) -> bool:
-    """Whether a longer line reads like a row of ornaments: mostly digits, in short pieces ("0 0 0 3 0 0", "6 (0 6 6) 0")."""
     pieces = text.split()
     ink = [c for c in text if not c.isspace()]
     return bool(pieces) and sum(c.isdigit() for c in ink) >= EDGE_RUNS * len(ink) and len(ink) / len(pieces) <= EDGE_WORD
 
 
 def icons(text: str) -> str | None:
-    """A line of words each after a lone number, as icon buttons read ("3 VIDEO 2 ACTIVITY"): its words alone, or None for any other line."""
     tokens, words, cut = text.split(), [], 0
     for k, token in enumerate(tokens):
         if not any(c.isdigit() for c in token):
@@ -264,10 +303,6 @@ class OCR:
         self.edges = Recognizer(edges, root / "char_counts.npz", root / "words.npz", device) if edge_check and edges.exists() else None
 
     def decoration(self, crops: list[np.ndarray], boxes: list[Box], read: list[tuple], height: int) -> tuple[set[int], dict[int, str]]:
-        """Short lines with a digit near the top or bottom edge, read again by a recognizer trained also on page decoration (rows of
-        circles and dots, stripes, scrolls, textures, icon buttons); those in which it reads no digit are decoration read as numbers.
-        A lone number in front of words there ("3 PRESENT") that it does not read is an icon: the words stay without it. A page count
-        read as one number ("2013", "30f4") takes its reading when that is a count ("2 of 3")."""
         if self.edges is None:
             return set(), {}
         band = [i for i, box in enumerate(boxes) if not EDGE_BAND * height <= (box[1] + box[3]) / 2 <= (1 - EDGE_BAND) * height]
@@ -328,7 +363,10 @@ class OCR:
                 return []
         squares: dict[int, list[dict]] = {}
         if self.tick_boxes:
+            texts = [text.translate(tick_boxes.OWNED) for text in texts]
             texts, squares = mark_boxes(texts, boxes, tick_boxes.find(page, scale))
+            texts = [settle(text, read[i][2], boxes[i], slopes[i], page, i in squares) if tick_boxes.OWN in text else text
+                     for i, text in enumerate(texts)]
         lines = []
         for r, group in enumerate(reading_order(boxes, page.shape[1], slopes, texts)):
             for i in group:
@@ -340,13 +378,12 @@ class OCR:
                 box = polygon_box(polygon, original.shape) if angle or slopes[i] else boxes[i]
                 words = [Word(w, polygon_box(p, original.shape), c, p) for w, p, c in found]
                 lines.append(Line(texts[i], box, read[i][1], r, polygon, words))
+        lines = read_once(lines)
         return lines if self.keep_unsure else [line for line in lines if not unsure(line, original.shape[0])]
 
     def read_files(self, paths: list[str | Path], dpi: float | None = None, pages: list[int] | None = None,
                    cores: int | None = None) -> list[list[list[Line]]]:
-        """Read image files and PDFs: for each file, its pages (`pages` counts from 1 in every file). With `cores`, that many cores are used:
-        pages are read at the same time, each in its own process, and with fewer pages than cores each page gets more threads. Without it,
-        one page at a time with PyTorch's own number of threads."""
+        """Read image files and PDFs, the pages of each; with `cores`, that many pages are read at the same time."""
         if not cores:
             return [self.read_file(path, dpi, pages) for path in paths]
         numbers = [page_numbers(Path(path), pages) for path in paths]
@@ -400,7 +437,6 @@ class OCR:
 
 
 def page_numbers(path: Path, pages: list[int] | None = None) -> list[int]:
-    """The pages of an image file or PDF that are read, counting from 1."""
     if path.suffix.lower() == ".pdf":
         import pypdfium2 as pdfium
 

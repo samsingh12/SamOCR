@@ -4,6 +4,7 @@ import argparse
 import itertools
 import json
 import sys
+from pathlib import Path
 
 from samocr.pipeline import OCR, QUALITIES
 
@@ -39,6 +40,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-boxes", action="store_true", help="do not look for tick boxes (by default each is written as \u2611 or \u2610)")
     parser.add_argument("--no-edge-check", action="store_true", help="keep short numbers at the top and bottom edges that a second reading "
                         "finds to be page decoration (by default they are left out)")
+    parser.add_argument("--html", action="store_true", help="write each file as a web page with its headings, paragraphs, lists, tables, "
+                        "pictures and tick boxes (NAME.html beside the file, or in --out)")
+    parser.add_argument("--out", help="folder for the pages --html writes")
+    parser.add_argument("--lang", default="en", help="language of the text, written into the web page (default: en)")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -46,6 +51,15 @@ def main(argv: list[str] | None = None) -> int:
     ocr = OCR(args.models, args.device, tick_boxes=not args.no_boxes, keep_unsure=args.keep_unsure, edge_check=not args.no_edge_check,
               quality=args.quality)
     pages = parse_pages(args.pages)
+    if args.html:
+        from samocr.html import export
+
+        for name in args.files:
+            target = Path(args.out or Path(name).parent) / (Path(name).stem + ".html")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(export(ocr, name, args.dpi, pages, cores=args.cores, lang=args.lang), encoding="utf-8")
+            print(target)
+        return 0
     output = []
     if args.cores:
         results = ocr.read_files(args.files, args.dpi, pages, cores=args.cores)

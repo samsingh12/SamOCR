@@ -18,7 +18,6 @@ TIGHT = 0.5
 
 
 def overlap(a: Box, b: Box) -> float:
-    """Vertical overlap of two boxes as a share of the shorter one's height."""
     height = min(a[3] - a[1], b[3] - b[1])
     if height <= 0:
         return 0.0
@@ -30,7 +29,6 @@ def shifted(box: Box, rise: float) -> Box:
 
 
 def line_starts(boxes: list[Box], slopes: list[float]) -> list[Box]:
-    """Each line's box moved to where the line begins; sloping lines written under each other are compared at the same place."""
     starts = [shifted(b, -k * (b[2] - b[0]) / 2) for b, k in zip(boxes, slopes)]
     sloping = [i for i, k in enumerate(slopes) if k]
     for i in sloping:
@@ -51,7 +49,6 @@ def line_starts(boxes: list[Box], slopes: list[float]) -> list[Box]:
 
 
 def rows(boxes: list[Box], link: float = LINK, slopes: list[float] | None = None) -> list[list[int]]:
-    """Group line boxes into rows, each read left to right, the rows from top to bottom. A sloping line joins the row it begins beside."""
     ends = boxes
     if slopes and any(slopes):
         ends = [shifted(b, k * (b[2] - b[0]) / 2) for b, k in zip(boxes, slopes)]
@@ -77,13 +74,11 @@ def rows(boxes: list[Box], link: float = LINK, slopes: list[float] | None = None
 
 
 def is_label(text: str) -> bool:
-    """Whether a piece of text could name a field: a few words without digits."""
     words = text.split()
     return 0 < len(words) <= MAX_LABEL_WORDS and any(c.isalpha() for c in text) and not any(c.isdigit() for c in text)
 
 
 def fields(labels: list[int], values: list[int], boxes: list[Box]) -> list[list[int]] | None:
-    """The values standing under each label of a row of labels; None unless every value begins below one."""
     out: list[list[int]] = [[] for _ in labels]
     for v in sorted(values, key=lambda i: boxes[i][0]):
         height = boxes[v][3] - boxes[v][1]
@@ -100,22 +95,16 @@ def fields(labels: list[int], values: list[int], boxes: list[Box]) -> list[list[
 
 
 def gap_between(upper: list[int], lower: list[int], boxes: list[Box]) -> float | None:
-    """The space between two rows, None when either is missing."""
     if not upper or not lower:
         return None
     return median(boxes[i][1] for i in lower) - median(boxes[i][3] for i in upper)
 
 
 def aligned(a: list[int], b: list[int], boxes: list[Box]) -> int:
-    """How many pieces of row `b` begin where a piece of row `a` begins."""
     return sum(any(abs(boxes[i][0] - boxes[j][0]) <= boxes[j][3] - boxes[j][1] for i in a) for j in b)
 
 
 def field_pair(groups: list[list[int]], k: int, boxes: list[Box], texts: list[str], chained: bool) -> tuple[list[list[int]], bool] | None:
-    """Whether row `k` is a row of labels with its answers in row k + 1: the answers under each label, and whether their height tells them apart.
-
-    `chained` says the two rows above were such a pair, so the row above is answers, not part of a table.
-    """
     labels = groups[k]
     if len(labels) < 2 or k + 1 >= len(groups) or not all(is_label(texts[i]) for i in labels):
         return None
@@ -139,11 +128,6 @@ def field_pair(groups: list[list[int]], k: int, boxes: list[Box], texts: list[st
 
 
 def split_fields(groups: list[list[int]], boxes: list[Box], texts: list[str]) -> list[list[int]]:
-    """Forms print a row of labels with the answers below them: each answer is read after its own label instead of after the last one.
-
-    Answers are told from labels by their height (handwriting, typed entries), or by sitting close under them where such pairs
-    follow one another; a row of labels over a table, or inside one, is left alone: there the rows above or below line up with it.
-    """
     pairs: dict[int, tuple[list[list[int]], bool]] = {}
     for k in range(len(groups)):
         pair = field_pair(groups, k, boxes, texts, k - 2 in pairs)
@@ -164,7 +148,6 @@ def split_fields(groups: list[list[int]], boxes: list[Box], texts: list[str]) ->
 
 
 def column_run(groups: list[list[int]], start: int, boxes: list[Box], width: float) -> tuple[int, float] | None:
-    """The longest run of rows from `start` that share a white gutter with long lines on both sides, as (end, gutter x)."""
     gutter = MIN_GUTTER * median(b[3] - b[1] for b in boxes)
     first = sorted(groups[start], key=lambda i: boxes[i][0])
     best = None
@@ -192,11 +175,6 @@ def column_run(groups: list[list[int]], start: int, boxes: list[Box], width: flo
 
 
 def reading_order(boxes: list[Box], width: float | None = None, slopes: list[float] | None = None, texts: list[str] | None = None) -> list[list[int]]:
-    """Rows of line boxes in reading order; where long lines stand in columns, each column is read before the next.
-
-    `slopes` gives the slope of each line, whose box is then the one it would have if it were turned level around its middle.
-    `texts` lets the answers of a form be read with their labels.
-    """
     if not boxes:
         return []
     width = width or max(b[2] for b in boxes) - min(b[0] for b in boxes)
