@@ -39,3 +39,16 @@ def test_a_box_beside_others_is_written_before_its_word():
 def test_stray_marks_of_a_tick_are_dropped():
     assert tidy(f"{EMPTY} Diabetes {TICKED} 6 Asthma") == f"{EMPTY} Diabetes {TICKED} Asthma"
     assert tidy(f"Rate it {EMPTY} 1 {TICKED} 2") == f"Rate it {EMPTY} 1 {TICKED} 2"
+
+
+def test_the_thick_bowl_of_a_bold_letter_is_not_a_box():
+    page = np.full((300, 600), 255, np.uint8)
+    yy, xx = np.mgrid[0:300, 0:600]
+    for r, ink in ((24, 0), (13, 255)):
+        page[(np.abs(xx - 110) / r) ** 6 + (np.abs(yy - 150) / r) ** 6 <= 1] = ink
+    page[80:174, 86:96] = 0
+    x0, y0, s, w = 300, 128, 44, 7
+    page[y0:y0 + s + 1, x0:x0 + s + 1] = 0
+    page[y0 + w:y0 + s + 1 - w, x0 + w:x0 + s + 1 - w] = 255
+    found = find(page, 200 / 72)
+    assert len(found) == 1 and found[0]["box"][0] > 250

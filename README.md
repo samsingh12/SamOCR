@@ -1,32 +1,42 @@
 # SamOCR
 
-Text recognition for scanned pages, photos of documents and PDFs. A small convolutional network finds the text lines, and a CTC transformer reads each line. An optional character n-gram model and word list correct lines the network is unsure of. Printed and handwritten text are both supported.
+SamOCR reads text from scanned pages, phone photos of documents and PDFs, printed and handwritten. Getting the words right is only half of it. I wanted the lines to come back in the order a person would read them, with table rows, form answers and notes kept together.
+
+## Why I made it
+
+I needed OCR for scanned pages in a document project I am working on. The open tools I tried were good on clean print but weaker on handwriting and poor scans, and they often split up things that belong together, like the cells of a table row. So SamOCR has its own line finder and line reader, trained on public data and tested on real scans, photos, forms and handwritten notes. It's free under Apache 2.0.
 
 ## How it works
 
 ![How SamOCR reads a page](https://raw.githubusercontent.com/samsingh12/SamOCR/main/docs/architecture.svg?v=4)
 
-The line detector finds every text line on the page, and the recognizer reads each one. Lines the recognizer is unsure of are checked again against letter-sequence counts and a word list.
+A small convolutional network finds the text lines and a CTC transformer reads each one. If the reader is unsure about a line, it checks it again against letter counts and a word list.
 
-## Accuracy and speed
+## How it compares
 
-Compared with RapidOCR (PP-OCRv6 small, ONNX Runtime) and Tesseract 5.5.6 (page mode 3, English) on 290 pages of the DocLayNet test set (reports, manuals, articles, laws, patents and tenders). Each page is read three ways: clean at 150 dpi, a good scan at 200 dpi, and a poor scan at 120 dpi with blur, noise, JPEG loss and a slight tilt. Accuracy is word F1 against the words stored in each PDF; formulas and words the PDF holds but does not show count against every tool, so no tool can reach 100.
+290 pages of the DocLayNet test set (reports, manuals, articles, laws, patents), each read clean at 150 dpi, as a good scan at 200 dpi and as a poor scan at 120 dpi with blur, noise and a slight tilt. The score is word F1 against the words stored in each PDF. 100 is not reachable, some words in a PDF never show on the page. RapidOCR is PP-OCRv6 small on ONNX Runtime, Tesseract is 5.5.6.
 
 | Word F1 | Clean | Good scan | Poor scan |
 |---|---|---|---|
-| SamOCR | **95.0** | **95.1** | **90.1** |
+| SamOCR light | 94.7 | 94.8 | 87.9 |
+| SamOCR standard | 94.7 | 94.9 | 88.3 |
+| SamOCR large | **95.0** | **95.1** | **90.2** |
 | RapidOCR | 92.8 | 93.2 | 83.1 |
 | Tesseract | 91.8 | 91.8 | 74.8 |
 
-Speed: mean seconds per page on one core of a Ryzen 7 5800X3D with one thread, the tools taking turns on 48 of those pages.
+Seconds a page on one core of a Ryzen 7 5800X3D, 47 or 48 of those pages at each level:
 
 | Seconds per page | Clean | Good scan | Poor scan |
 |---|---|---|---|
-| SamOCR | 2.7 | 2.7 | 3.1 |
+| SamOCR light | 1.4 | 1.4 | 1.9 |
+| SamOCR standard | 1.6 | 1.6 | 2.2 |
+| SamOCR large | 2.8 | 2.8 | 3.2 |
 | RapidOCR | 4.5 | 4.7 | 3.2 |
 | Tesseract | **0.5** | **0.6** | **0.4** |
 
-Many pages at once (`--cores`, see Use): seconds for 48 good scans on a Ryzen 7 5700X (8 cores, 16 threads). One page at a time, PyTorch spreads each page over all 16 threads; with `--cores N`, N pages are read at the same time.
+Tesseract is much faster. All three SamOCR sizes are more accurate, most of all on poor scans.
+
+`--cores N` reads N pages at the same time. 48 good scans on a Ryzen 7 5700X (8 cores), measured with 0.1.3, whose recognizer is now the large one:
 
 | Seconds for 48 pages | One page at a time | 1 core | 2 cores | 4 cores | 8 cores |
 |---|---|---|---|---|---|
@@ -34,23 +44,44 @@ Many pages at once (`--cores`, see Use): seconds for 48 good scans on a Ryzen 7 
 
 ### Tilted pages and photos
 
-60 of the test pages, clean and turned by 3 to 12 degrees, and as made-up phone photos (turned 5 to 12 degrees, with slight perspective, uneven light, a desk around the page, blur, noise and JPEG loss). SamOCR 0.1.2 read each line straight across the picture; 0.1.3 turns the page straight first.
+60 of the test pages turned 3 to 12 degrees, and the same pages as made-up phone photos. Since 0.1.3 the page is turned straight before reading. 0.1.2 read each line straight across the picture.
 
 | Word F1 | Straight | 3° | 5° | 8° | 12° | -8° | Photo |
 |---|---|---|---|---|---|---|---|
-| SamOCR 0.1.3 | **95.1** | **95.0** | **94.6** | **94.8** | **95.0** | **94.6** | **95.1** |
+| SamOCR 0.1.4 light | 94.6 | 94.4 | 94.5 | 94.5 | 94.5 | 94.5 | 94.4 |
+| SamOCR 0.1.4 standard | 94.7 | **94.5** | 94.6 | **94.6** | 94.5 | 94.5 | 94.5 |
+| SamOCR 0.1.4 large | **95.1** | 94.4 | **94.9** | **94.6** | **94.8** | **94.7** | **95.1** |
 | SamOCR 0.1.2 | 94.9 | 82.4 | 75.2 | 68.3 | 60.5 | 63.8 | 65.3 |
 | RapidOCR | 93.0 | 93.0 | 93.3 | 93.3 | 92.8 | 93.3 | 93.4 |
 | Tesseract | 91.7 | 80.4 | 63.7 | 35.9 | 13.0 | 47.4 | 36.5 |
 
 ### Handwriting
 
-The 172 phone photos of the GNHK test set: handwritten notes, letters, lists and forms from many countries. An entry (a line, or a word or number standing alone) is read right with at most 1 letter in 10 wrong. Neighbours kept are the pairs that must follow each other (a line and the next line of its sentence, the cells of a row, a label and its value) that come out readable and next to each other, the words of a line taken from left to right (GNHK lists the words of some lines in the order they were drawn). Lines cut from these photos were among the line sets used to choose between versions of the recognizer, so the SamOCR rows may be a little kind. SamOCR reads more of the handwriting and keeps more neighbours together; RapidOCR reads the few printed entries a little better.
+The 172 phone photos of the GNHK test set: notes, letters, lists and forms from many countries. An entry counts as read right with at most 1 letter in 10 wrong. Neighbours kept means things that belong together, like the cells of a row or a label and its value, come out next to each other. Lines from these photos helped choose between recognizer versions, so the SamOCR numbers may be a bit generous.
 
 | GNHK test photos | Handwritten entries read right | Printed entries read right | Neighbours kept |
 |---|---|---|---|
-| SamOCR | **85.9%** | 91.6% | **77.7%** |
+| SamOCR light | 85.1% | 91.2% | 77.5% |
+| SamOCR standard | 84.6% | 91.5% | 76.9% |
+| SamOCR large | **86.4%** | 91.2% | **79.5%** |
 | RapidOCR | 73.3% | **92.9%** | 66.8% |
+
+## Three sizes
+
+New in 0.1.4, the recognizer comes in three sizes. Pick one with `--quality light`, `standard` or `large`, or `OCR(quality="large")`:
+
+| | light | standard (default) | large |
+|---|---|---|---|
+| Recognizer weights | 2.9 M | 3.8 M | 9.0 M |
+| Model file | 5.8 MB | 7.6 MB | 18.1 MB |
+| Seconds a page, good scan | **1.4** | 1.6 | 2.8 |
+| Word F1, good scan | 94.8 | 94.9 | **95.1** |
+| Word F1, poor scan | 87.9 | 88.3 | **90.2** |
+| Tick boxes read right | 85.5% | 92.7% | **95.7%** |
+
+Times and word F1 are from the test pages above, tick boxes from 100 made-up filled forms (372 boxes).
+
+Large is the recognizer of 0.1.3, so choose it to keep the results of 0.1.3. It is also the one for poor scans, numbers and forms with tick boxes. Standard is the default now: it takes 30 to 43% less time a page than large and is a little less accurate, mostly on poor scans. Light takes another 10 to 13% less time, but it misses about 1 in 7 tick boxes and reads fewer lines on badly damaged photos. Light and large are downloaded the first time you use them.
 
 ## Install
 
@@ -58,9 +89,9 @@ The 172 phone photos of the GNHK test set: handwritten notes, letters, lists and
 pip install samocr
 ```
 
-On a machine without a GPU, install the CPU build of PyTorch first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+No GPU? Install the CPU build of PyTorch first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
-The model files (about 75 MB) are downloaded on first use into `~/.cache/samocr` and checked against `src/samocr/models.json`. To use files you already have, set `SAMOCR_MODELS` to their folder.
+The model files (about 82 MB) download on first use into `~/.cache/samocr` and are checked against `src/samocr/models.json`. The light and large recognizers (6 and 18 MB more) download the first time you ask for them. To use files you already have, set `SAMOCR_MODELS` to their folder.
 
 ## Use
 
@@ -77,34 +108,50 @@ for line in ocr.read_file("page.png")[0]:
     print(line.text, line.box, line.confidence)
 ```
 
-`OCR.read(image, dpi=None)` takes a grayscale or colour image as a NumPy array or PIL image. Without `dpi` the scale is guessed from the page size and checked against the height of the text. Photos are turned upright by their EXIF orientation, and a tilted page is turned straight before its lines are read. Boxes are in pixels of the input image, `(x0, y0, x1, y1)`; `polygon` gives the four corners of a line that is tilted or slanted.
-
-Tick boxes are found in the picture and written into the text as ☑ (ticked) or ☐ (empty). Turn this off with `OCR(tick_boxes=False)` or `--no-boxes`.
-
-Lines read with little confidence and no word read surely are left out: most are marks, ruled lines or picture texture read as letters. Short numbers near the top or bottom edge stay, as page numbers. To keep every line, use `OCR(keep_unsure=True)` or `--keep-unsure`.
-
-Each line also lists its words: `line.words`, each with its `text`, `box`, `polygon` and a `confidence` from 0 to 1, for example for an invisible text layer. A word's box reaches from its first to its last ink. On 180 DocLayNet validation pages, 96% of the words read right on clean pages and good scans have a box that overlaps the PDF's own word box by half or more (IoU 0.5), and 90% on poor scans.
-
-Lines come back in reading order. Pieces of text at the same height, such as the cells of a table row, share a `row` number and are read left to right, even when they sit a few pixels higher or lower or the line slopes. A note written at a slant is read in the row it begins beside. On a form, an answer written under its label is read right after that label. Where long lines stand in columns, each column is read before the next. The plain text output prints one row per line.
-
-To read many pages at once, give the number of cores: `samocr *.png --cores 8`, or `ocr.read_files(paths, cores=8)`. That many pages are read at the same time, each in its own process with its own copy of the models (about 0.9 GB of memory each). Without `--cores`, one page is read at a time and PyTorch spreads it over all cores. Times are in the tables above. In a script on Windows or macOS, call `read_files` with `cores` under `if __name__ == "__main__":`.
+- `OCR.read(image, dpi=None)` takes a NumPy array or a PIL image. Without `dpi` the scale is guessed from the page.
+- Boxes are `(x0, y0, x1, y1)` in pixels of the input. `line.polygon` has the corners of a tilted line, and `line.words` has each word with its own box and confidence.
+- Lines come back in reading order. The cells of a table row share a `row` number, and on a form an answer written under its label comes right after it.
+- Tick boxes come out as ☑ or ☐ (`--no-boxes` or `OCR(tick_boxes=False)` to turn off).
+- `--quality light`, `standard` or `large`, or `OCR(quality="large")`, picks the recognizer size (see Three sizes). Standard is the default.
+- Very unsure lines, mostly marks and picture texture, are left out (`--keep-unsure` or `OCR(keep_unsure=True)` keeps them). Page numbers at the top and bottom edge get a second look by another recognizer (`--no-edge-check` or `OCR(edge_check=False)` turns it off).
+- `samocr *.png --cores 8` or `ocr.read_files(paths, cores=8)` reads 8 pages at once, with about 0.9 GB of memory each. On Windows and macOS call it under `if __name__ == "__main__":` in a script.
 
 ## Models
 
 | file | what it is | size |
 |---|---|---|
 | `detector.pt` | line detector, 0.6 M parameters | 1.3 MB |
-| `recognizer.pt` | line recognizer, 9.0 M parameters | 18.1 MB |
+| `recognizer.pt` | line recognizer, standard size, 3.8 M parameters | 7.6 MB |
+| `recognizer_light.pt` | light recognizer, 2.9 M parameters, only downloaded when used | 5.8 MB |
+| `recognizer_large.pt` | large recognizer (the one in 0.1.3), 9.0 M parameters, only downloaded when used | 18.1 MB |
+| `edges.pt` | second recognizer for page numbers at the edges, 9.0 M parameters | 18.1 MB |
 | `char_counts.npz` | character n-gram counts | 52.7 MB |
 | `words.npz` | word list with frequencies | 1.7 MB |
 
-The recognizer and word list are optional at run time: without `char_counts.npz` or `words.npz` the plain network output is returned.
+Without `char_counts.npz` or `words.npz` you get the plain network output.
 
 ## Training data
 
 - Line detector: page images from DocLayNet (CDLA-Permissive-1.0).
 - Line recognizer: text lines from DocLayNet and FinTabNet (CDLA-Permissive-1.0), Wikipedia text (CC BY-SA 4.0) and public-domain books printed in open fonts, NIST Special Database 19, GNHK (GoodNotes, CC BY 4.0), and other public documents and handwriting collections.
 - Character counts and word list: counted from Wikipedia (CC BY-SA 4.0). Only the counts are stored, no text.
+
+## Tried and dropped
+
+- An even bigger recognizer, 27 M weights instead of large's 9 M. Better on handwriting in made-up forms (94.4% of 891 entries read right against 88.9%), but no better on new people's handwriting (GNHK test lines: 14.9% of letters wrong against 13.7%) and about twice as slow. I kept the smaller one.
+- The 27 M recognizer only as a second look at unsure lines: a little better on poor scans (word F1 89.9 against 89.5), a little worse on clean pages, no better on new handwriting, and 10 to 40% slower. Not kept.
+- Reading each line in 8 pixel steps instead of 4, to make the recognizer faster: 40 to 55% more letters wrong. Stopped.
+- A light recognizer for 0.1.3: 1.9 times faster, but 1.3 to 2.3 points lower word F1 when the bar was at most 1. It waited for the better one that is the standard size in 0.1.4.
+- Averaging the weights of several fine-tuned recognizers: one or two more page numbers in boxes (100 and 102 of 126 against 99 and 100), but 0.4 to 0.6 points lower on validation pages. Not kept.
+- Speed tricks that did not pay: 8-bit weights (4% faster), traced networks (1 to 2% on the recognizer, 9% on the line detector but then it only takes one picture size), and skipping the word check when every letter is sure (no faster, 3.73 against 3.71 seconds a page).
+- Marking crossed-out words: a small network found 87% of strokes drawn through printed lines, but in real handwriting (GNHK test photos) only 12 of 131 crossed-out words, and it marked 23 of every 1,000 plain words. Off for now.
+- A second test for tick boxes with thick borders: it found 30 more boxes but read most of them as ticked. Not taken.
+- A smaller second reader for page numbers at the edges (7.4 MB against 18.1 MB): it left out more invented lines (101 against 75) but also more real ones (11 against 3, six of them page numbers). The bigger one stayed.
+- The lighter line detector in 0.1.3 (0.6 M weights, down from 1.4 M) missed page numbers printed in grey or dark boxes: 160 of 252 on made-up pages. The 0.1.4 detector was trained also on page numbers in shapes and reads 199.
+
+## Custom models
+
+If you want me to train or fine-tune a model that works great on your own data or templates, please reach out to me at samsingh at gmail dot com.
 
 ## Development
 
@@ -115,8 +162,8 @@ pip install -e ".[test]"
 pytest -q
 ```
 
-See `UPDATING.md` for how changes and new model files are published.
+`UPDATING.md` has how changes and new model files are published.
 
 ## License
 
-Apache License 2.0. See `LICENSE` and `NOTICE`.
+Apache License 2.0, see `LICENSE` and `NOTICE`.

@@ -24,9 +24,9 @@ The README shows `docs/architecture.svg` through a link ending in `?v=N`. GitHub
 
 Model files are not stored in the repository. Each set is attached to a GitHub release named `models-vN`, and the package downloads it on first use and checks it against `src/samocr/models.json`.
 
-1. Put the four new files (`detector.pt`, `recognizer.pt`, `char_counts.npz`, `words.npz`) in a folder and write their checksums into `src/samocr/models.json`.
-2. Raise `MODEL_VERSION` in `src/samocr/models.py` (for example to `models-v2`).
-3. On GitHub: Releases, Draft a new release, tag `models-v2`, attach the four files, Publish.
+1. Put all seven files in a folder and write their checksums into `src/samocr/models.json`: `detector.pt`, `recognizer.pt`, `char_counts.npz` and `words.npz` are downloaded on first use, `edges.pt`, `recognizer_light.pt` and `recognizer_large.pt` the first time they are needed. Files that did not change still go into the new release.
+2. Raise `MODEL_VERSION` in `src/samocr/models.py` (for example to `models-v4`).
+3. On GitHub: Releases, Draft a new release, tag `models-v4`, attach the seven files, Publish.
 4. Commit and push `models.json` and `models.py`.
 
 Until the release exists, set `SAMOCR_MODELS` to the local folder to use the new files.

@@ -26,6 +26,17 @@ def test_lines_from_maps_gives_one_box_per_band():
     assert abs((boxes[0][3] - boxes[0][1]) - 20.0) < 1e-4
 
 
+def test_small_regions_need_a_sure_score():
+    scores = np.zeros((10, 30), np.float32)
+    scores[2, 3:5] = 0.95
+    scores[2, 10:12] = 0.7
+    scores[6, 20] = 1.0
+    heights = np.full_like(scores, np.log(5.0))
+    boxes = [box for box, _ in lines_from_maps(scores, heights)]
+    assert len(boxes) == 1
+    assert boxes[0][0] < 4 * 3 < boxes[0][2]
+
+
 def test_detector_output_is_a_quarter_of_the_input():
     model = LineDetector(width=16, depth=1).eval()
     with torch.no_grad():
@@ -85,3 +96,14 @@ def test_tilt_needs_enough_line_evidence():
     for y in (60, 90, 120):
         band(20, 380, y)
     assert abs(tilt_from_maps(scores) - np.degrees(np.arctan(0.1))) < 0.5
+
+
+def test_small_regions_among_other_patches_are_dropped():
+    scores = np.zeros((40, 30), np.float32)
+    scores[5, 3:5] = 0.95
+    for y in (10, 13, 16, 19):
+        scores[y, 20:22] = 0.95
+    heights = np.full_like(scores, np.log(5.0))
+    boxes = [box for box, _ in lines_from_maps(scores, heights)]
+    assert len(boxes) == 1
+    assert boxes[0][0] < 4 * 3 < boxes[0][2]

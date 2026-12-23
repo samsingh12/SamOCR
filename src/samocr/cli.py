@@ -5,7 +5,7 @@ import itertools
 import json
 import sys
 
-from samocr.pipeline import OCR
+from samocr.pipeline import OCR, QUALITIES
 
 
 def parse_pages(spec: str | None) -> list[int] | None:
@@ -29,16 +29,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="print lines with boxes and confidences as JSON")
     parser.add_argument("--models", help="folder with detector.pt, recognizer.pt, char_counts.npz and words.npz")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--quality", choices=QUALITIES, default="standard",
+                        help="recognizer size: light is the fastest, large the most accurate and the one 0.1.3 used "
+                        "(light and large are downloaded the first time they are used)")
     parser.add_argument("--cores", type=int, help="cores to use: that many pages or images are read at the same time, each in its own process "
                         "(default: one page at a time with PyTorch's own number of threads)")
     parser.add_argument("--keep-unsure", action="store_true", help="keep lines read with little confidence and no sure word "
                         "(by default they are left out: most are marks or picture texture read as letters)")
     parser.add_argument("--no-boxes", action="store_true", help="do not look for tick boxes (by default each is written as \u2611 or \u2610)")
+    parser.add_argument("--no-edge-check", action="store_true", help="keep short numbers at the top and bottom edges that a second reading "
+                        "finds to be page decoration (by default they are left out)")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
-    ocr = OCR(args.models, args.device, tick_boxes=not args.no_boxes, keep_unsure=args.keep_unsure)
+    ocr = OCR(args.models, args.device, tick_boxes=not args.no_boxes, keep_unsure=args.keep_unsure, edge_check=not args.no_edge_check,
+              quality=args.quality)
     pages = parse_pages(args.pages)
     output = []
     if args.cores:

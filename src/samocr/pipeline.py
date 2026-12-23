@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import multiprocessing
+import re
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -10,7 +11,7 @@ from PIL import Image, ImageOps
 
 from samocr import boxes as tick_boxes
 from samocr.detector import Box, LineDetector, boxes_from_maps, score_maps, text_height, tilt_from_maps
-from samocr.models import model_dir
+from samocr.models import cache_dir, fetch, model_dir
 from samocr.order import reading_order
 from samocr.recognizer import Recognizer
 from samocr.words import Glyphs
@@ -28,6 +29,15 @@ UNSURE_BELOW = 0.4
 SURE_WORD = 0.99
 FOLIO_EDGE = 0.1
 FOLIO_LENGTH = 6
+EDGE_BAND = 0.1
+EDGE_LENGTH = 8
+EDGE_RUNS = 0.4
+EDGE_WORD = 3.5
+EDGE_LEAD = True
+LEAD = re.compile(r"\d{1,2}[.)]?\s+")
+EDGE_OF = True
+OF = re.compile(r"(Page |page )?\d{1,3} ?(of|/) ?\d{1,3}")
+COUNTISH = re.compile(r"\d{1,3} ?[0oO]?f? ?\d{1,3}")
 SIGNS = (tick_boxes.TICKED, tick_boxes.EMPTY)
 KEEP_FIRST = True
 OVERLAP = 0.2
@@ -204,16 +214,77 @@ def mark_boxes(texts: list[str], boxes: list[Box], squares: list[dict]) -> tuple
     return out, groups
 
 
+def runs(text: str) -> bool:
+    """Whether a longer line reads like a row of ornaments: mostly digits, in short pieces ("0 0 0 3 0 0", "6 (0 6 6) 0")."""
+    pieces = text.split()
+    ink = [c for c in text if not c.isspace()]
+    return bool(pieces) and sum(c.isdigit() for c in ink) >= EDGE_RUNS * len(ink) and len(ink) / len(pieces) <= EDGE_WORD
+
+
+def icons(text: str) -> str | None:
+    """A line of words each after a lone number, as icon buttons read ("3 VIDEO 2 ACTIVITY"): its words alone, or None for any other line."""
+    tokens, words, cut = text.split(), [], 0
+    for k, token in enumerate(tokens):
+        if not any(c.isdigit() for c in token):
+            words.append(token)
+        elif LEAD.fullmatch(token + " ") and k + 1 < len(tokens) and not any(c.isdigit() for c in tokens[k + 1]) and sum(c.isalpha() for c in tokens[k + 1]) >= 2:
+            cut += 1
+        else:
+            return None
+    return " ".join(words) if cut else None
+
+
+QUALITIES = ("light", "standard", "large")
+RECOGNIZERS = {"light": "recognizer_light.pt", "standard": "recognizer.pt", "large": "recognizer_large.pt"}
+
+
 class OCR:
     """Line detection and recognition for page images and PDFs."""
 
-    def __init__(self, models: str | Path | None = None, device: str = "cpu", tick_boxes: bool = True, keep_unsure: bool = False):
-        self.options = {"models": models, "device": device, "tick_boxes": tick_boxes, "keep_unsure": keep_unsure}
+    def __init__(self, models: str | Path | None = None, device: str = "cpu", tick_boxes: bool = True, keep_unsure: bool = False,
+                 edge_check: bool = True, quality: str = "standard"):
+        if quality not in QUALITIES:
+            raise ValueError(f"quality must be one of: {', '.join(QUALITIES)}")
+        self.options = {"models": models, "device": device, "tick_boxes": tick_boxes, "keep_unsure": keep_unsure, "edge_check": edge_check,
+                        "quality": quality}
         root = Path(models) if models else model_dir()
         self.detector = LineDetector.from_file(root / "detector.pt", device)
         self.tick_boxes = tick_boxes
         self.keep_unsure = keep_unsure
-        self.recognizer = Recognizer(root / "recognizer.pt", root / "char_counts.npz", root / "words.npz", device)
+        name = RECOGNIZERS[quality]
+        recognizer = root / name
+        if not recognizer.exists() and root == cache_dir():
+            recognizer = fetch(name)
+        if not recognizer.exists():
+            raise FileNotFoundError(f"quality='{quality}' needs {name} in {root}")
+        self.recognizer = Recognizer(recognizer, root / "char_counts.npz", root / "words.npz", device)
+        edges = root / "edges.pt"
+        if edge_check and not edges.exists() and root == cache_dir():
+            edges = fetch("edges.pt")
+        self.edges = Recognizer(edges, root / "char_counts.npz", root / "words.npz", device) if edge_check and edges.exists() else None
+
+    def decoration(self, crops: list[np.ndarray], boxes: list[Box], read: list[tuple], height: int) -> tuple[set[int], dict[int, str]]:
+        """Short lines with a digit near the top or bottom edge, read again by a recognizer trained also on page decoration (rows of
+        circles and dots, stripes, scrolls, textures, icon buttons); those in which it reads no digit are decoration read as numbers.
+        A lone number in front of words there ("3 PRESENT") that it does not read is an icon: the words stay without it. A page count
+        read as one number ("2013", "30f4") takes its reading when that is a count ("2 of 3")."""
+        if self.edges is None:
+            return set(), {}
+        band = [i for i, box in enumerate(boxes) if not EDGE_BAND * height <= (box[1] + box[3]) / 2 <= (1 - EDGE_BAND) * height]
+        near = [i for i in band if (len(read[i][0]) <= EDGE_LENGTH or runs(read[i][0])) and any(c.isdigit() for c in read[i][0])]
+        front = [i for i in band if EDGE_LEAD and i not in near and icons(read[i][0])]
+        if not near and not front:
+            return set(), {}
+        drop, trim = set(), {}
+        for i, (text, *_) in zip(near + front, self.edges.read([crops[i] for i in near + front])):
+            words = icons(read[i][0]) if EDGE_LEAD else None
+            if words and not any(c.isdigit() for c in text) and sum(c.isalpha() for c in text) >= 2:
+                trim[i] = words
+            elif EDGE_OF and i in near and COUNTISH.fullmatch(read[i][0].strip()) and OF.fullmatch(text.strip()) and text.strip() != read[i][0].strip():
+                trim[i] = text.strip()
+            elif i in near and not any(c.isdigit() for c in text):
+                drop.add(i)
+        return drop, trim
 
     def read(self, image: np.ndarray | Image.Image, dpi: float | None = None) -> list[Line]:
         """Read one page image; `dpi` is the resolution it was scanned or rendered at, if known."""
@@ -248,7 +319,13 @@ class OCR:
         if not crops:
             return []
         read = self.recognizer.read(crops)
-        texts = [text for text, *_ in read]
+        drop, trim = self.decoration(crops, boxes, read, page.shape[0])
+        texts = [trim.get(i, text) for i, (text, *_) in enumerate(read)]
+        if drop:
+            keep = [i for i in range(len(crops)) if i not in drop]
+            crops, boxes, slopes, read, texts = ([part[i] for i in keep] for part in (crops, boxes, slopes, read, texts))
+            if not crops:
+                return []
         squares: dict[int, list[dict]] = {}
         if self.tick_boxes:
             texts, squares = mark_boxes(texts, boxes, tick_boxes.find(page, scale))

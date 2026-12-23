@@ -12,7 +12,12 @@ TRAIN_SCALE = 2.0
 CORE = 0.4
 INSET = 0.25
 THRESHOLD = 0.5
-MIN_AREA = 3
+MIN_AREA = 2
+SMALL_AREA = 3
+SMALL_PEAK = 0.9
+ALONE_ROWS = 4
+ALONE_COLUMNS = 3
+ALONE_SCORE = 0.25
 STRIDE = 4
 TILT_SPAN = 6
 TILT_EVIDENCE = 0.55
@@ -130,14 +135,25 @@ def components(mask: np.ndarray) -> list[tuple[int, int, int, int, int, float, f
     return out
 
 
+def alone(scores: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> bool:
+    """Whether a small region stands by itself, as a lone digit in a table cell does: no other patch of the score map reaching ALONE_SCORE within
+    ALONE_ROWS rows above or below and ALONE_COLUMNS columns to either side. Pieces of text printed sideways, such as a copyright line up the
+    margin, come in columns of such patches."""
+    window = scores[max(0, y0 - ALONE_ROWS):y1 + ALONE_ROWS + 1, max(0, x0 - ALONE_COLUMNS):x1 + ALONE_COLUMNS + 1]
+    return len(components(window >= ALONE_SCORE)) <= 1
+
+
 def lines_from_maps(scores: np.ndarray, heights: np.ndarray, threshold: float = THRESHOLD) -> list[tuple[Box, float]]:
     """Each line's box as if it were level, and its slope (0 for lines that rise or fall by less than DRIFT of their height).
 
-    A sloping line's box spans the same columns as the line; its vertical middle is the line's at half width.
+    A sloping line's box spans the same columns as the line; its vertical middle is the line's at half width. A region of fewer than
+    SMALL_AREA cells, such as a lone digit in a table cell, is kept only where its score reaches SMALL_PEAK.
     """
     lines = []
     for x0, y0, x1, y1, area, slope, center in components(scores >= threshold):
         if area < MIN_AREA:
+            continue
+        if area < SMALL_AREA and (scores[y0:y1 + 1, x0:x1 + 1].max() < SMALL_PEAK or not alone(scores, x0, y0, x1, y1)):
             continue
         region = scores[y0:y1 + 1, x0:x1 + 1] >= threshold
         height = float(np.exp(np.median(heights[y0:y1 + 1, x0:x1 + 1][region]))) * STRIDE

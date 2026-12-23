@@ -136,3 +136,105 @@ def test_unsure_lines_are_left_out_and_page_numbers_kept():
     number_mid_page = Line("17", (900, 1000, 940, 1030), 0.3)
     assert not unsure(sure, 2000) and unsure(texture, 2000) and not unsure(one_sure_word, 2000)
     assert not unsure(page_number, 2000) and unsure(number_mid_page, 2000)
+
+
+def test_numbers_at_the_edges_that_a_second_reading_finds_no_digit_in_are_left_out():
+    class Second:
+        def __init__(self, texts):
+            self.texts, self.asked = texts, 0
+
+        def read(self, crops):
+            self.asked += len(crops)
+            return [(text, 0.9, None) for text in self.texts[:len(crops)]]
+
+    ocr = OCR.__new__(OCR)
+    ocr.edges = Second(["", "12"])
+    boxes = [(10, 2, 60, 12), (10, 188, 40, 198), (10, 90, 60, 100), (10, 4, 300, 14), (10, 6, 50, 16)]
+    read = [("01010)", 0.9, None), ("12", 0.9, None), ("7", 0.9, None), ("Unit 1 Lesson 2", 0.9, None), ("Name", 0.9, None)]
+    assert ocr.decoration([None] * 5, boxes, read, 200) == ({0}, {})
+    assert ocr.edges.asked == 2
+    ocr.edges = None
+    assert ocr.decoration([None] * 5, boxes, read, 200) == (set(), {})
+
+
+def test_rows_of_ornaments_and_icons_in_front_of_words_at_the_edges_are_read_again():
+    class Second:
+        def read(self, crops):
+            return [(text, 0.9, None) for text in ("", "PRESENT", "4 Fractions", "")[:len(crops)]]
+
+    ocr = OCR.__new__(OCR)
+    ocr.edges = Second()
+    boxes = [(10, 2, 300, 12), (10, 8, 120, 18), (10, 190, 200, 199), (10, 100, 300, 110)]
+    read = [("0 0 0 3 0 0 0 3", 0.9, None), ("3 PRESENT", 0.9, None), ("4 Fractions", 0.9, None), ("0 0 0 3 0 0 0 3", 0.9, None)]
+    assert ocr.decoration([None] * 4, boxes, read, 200) == ({0}, {1: "PRESENT"})
+
+
+def test_a_page_count_at_the_edge_read_as_one_number_takes_the_second_reading():
+    class Second:
+        def read(self, crops):
+            return [(text, 0.9, None) for text in ("2 of 3", "2013", "1 of 2")[:len(crops)]]
+
+    ocr = OCR.__new__(OCR)
+    ocr.edges = Second()
+    boxes = [(90, 190, 120, 199), (10, 188, 40, 198), (10, 2, 60, 12)]
+    read = [("2013", 0.9, None), ("2013", 0.9, None), ("1 of 2", 0.9, None)]
+    assert ocr.decoration([None] * 3, boxes, read, 200) == (set(), {0: "2 of 3"})
+
+
+def test_the_edge_reader_is_fetched_only_into_the_download_folder(model_folder, monkeypatch):
+    fetched = []
+
+    def fetch(name):
+        fetched.append(name)
+        (model_folder / name).write_bytes((model_folder / "recognizer.pt").read_bytes())
+        return model_folder / name
+
+    monkeypatch.setattr(P, "fetch", fetch)
+    monkeypatch.setattr(P, "cache_dir", lambda: model_folder / "elsewhere")
+    assert OCR(model_folder).edges is None and fetched == []
+    monkeypatch.setattr(P, "cache_dir", lambda: model_folder)
+    assert OCR(model_folder, edge_check=False).edges is None and fetched == []
+    assert OCR(model_folder).edges is not None and fetched == ["edges.pt"]
+
+
+def test_icon_buttons_read_as_numbers_in_front_of_their_words():
+    assert P.icons("3 VIDEO 2 ACTIVITY") == "VIDEO ACTIVITY"
+    assert P.icons("6. ACTIVITY") == "ACTIVITY"
+    assert P.icons("1 of 2") is None
+    assert P.icons("3 Lesson 4") is None
+    assert P.icons("PRESENT") is None
+
+
+@pytest.mark.parametrize("quality", ["light", "large"])
+def test_light_and_large_recognizers_are_read_from_their_own_files_and_fetched_only_into_the_download_folder(model_folder, monkeypatch, quality):
+    fetched = []
+
+    def fetch(name):
+        fetched.append(name)
+        (model_folder / name).write_bytes((model_folder / "recognizer.pt").read_bytes())
+        return model_folder / name
+
+    monkeypatch.setattr(P, "fetch", fetch)
+    monkeypatch.setattr(P, "cache_dir", lambda: model_folder / "elsewhere")
+    with pytest.raises(FileNotFoundError):
+        OCR(model_folder, edge_check=False, quality=quality)
+    assert fetched == []
+    monkeypatch.setattr(P, "cache_dir", lambda: model_folder)
+    ocr = OCR(model_folder, edge_check=False, quality=quality)
+    assert fetched == [P.RECOGNIZERS[quality]] and ocr.options["quality"] == quality
+    assert OCR(model_folder, edge_check=False).options["quality"] == "standard" and fetched == [P.RECOGNIZERS[quality]]
+
+
+def test_the_large_recognizer_is_copied_from_an_older_set_that_had_it_as_recognizer_pt(tmp_path, monkeypatch):
+    old = tmp_path / "cache" / "samocr" / "models-v0"
+    old.mkdir(parents=True)
+    (old / "recognizer.pt").write_bytes(b"large")
+    monkeypatch.setenv("SAMOCR_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(M, "manifest", lambda: {"recognizer_large.pt": M.sha256(old / "recognizer.pt")})
+    monkeypatch.setattr(M, "download", lambda name, target, expected: pytest.fail(f"{name} was downloaded"))
+    assert M.fetch("recognizer_large.pt").read_bytes() == b"large"
+
+
+def test_an_unknown_quality_is_refused(model_folder):
+    with pytest.raises(ValueError):
+        OCR(model_folder, quality="high")

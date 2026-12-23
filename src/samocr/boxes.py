@@ -16,6 +16,12 @@ INNER = 0.25
 MARK = 0.1
 FILLED = 0.75
 TWIN = 12.0
+BAND = (0.15, 0.3)
+THICK = 0.55
+CLEAR_MIDDLE = 0.5
+ROUND_DEPTH = 0.25
+ROUND_SIZE = 0.1
+ROUND = 0.5
 WORK_SCALE = 2.0
 MIN_SCALE = 1.4
 TICKED, EMPTY = "\u2611", "\u2610"
@@ -76,11 +82,11 @@ def find(gray: np.ndarray, scale: float) -> list[dict]:
         paper = np.stack([thin_row[y - o, x + s + 1] - thin_row[y - o, x], thin_row[y + s + o, x + s + 1] - thin_row[y + s + o, x],
                           thin_col[y + s + 1, x - o] - thin_col[y, x - o], thin_col[y + s + 1, x + s + o] - thin_col[y, x + s + o]]) / (s + 1) < CLEAR
         k = (ends >= CORNER * n).all(0) & (paper.sum(0) >= 3)
-        found += zip(sides[k].tolist(), [s] * int(k.sum()), x[k].tolist(), y[k].tolist())
+        found += zip(sides[k].tolist(), [s] * int(k.sum()), x[k].tolist(), y[k].tolist(), paper.sum(0)[k].tolist())
     found.sort(reverse=True)
     out: list[dict] = []
     taken: list[tuple] = []
-    for _, s, x, y in found:
+    for _, s, x, y, clear in found:
         if any(abs(x + s / 2 - a) < (s + t) / 2 and abs(y + s / 2 - b) < (s + t) / 2 for a, b, t in taken):
             continue
         taken.append((x + s / 2, y + s / 2, s))
@@ -97,13 +103,36 @@ def find(gray: np.ndarray, scale: float) -> list[dict]:
 
         p = out_by + 2
         ink = inside(INNER)
-        if ink <= FILLED:
+        if ink <= FILLED and not bowl(full, x, y, s, clear):
             out.append({"box": (x - p, y - p, x + s - p, y + s - p), "checked": ink >= MARK, "ink": round(ink, 3), "full": inside(0.2) > FULL})
     open_sizes = [b["box"][2] - b["box"][0] for b in out if not b["full"]]
     out = [b for b in out if not b["full"] or any(abs(b["box"][2] - b["box"][0] - w) <= SAME for w in open_sizes)]
     for b in out:
         b["twin"] = any(c is not b and twins(b["box"], c["box"]) for c in out)
     return out
+
+
+def bowl(full: np.ndarray, x: int, y: int, s: int, clear: int = 0) -> bool:
+    """Whether a square is the bowl of a large bold letter (b, d, p, o) rather than a drawn box: its sides are thick, so that the bands just inside them
+    (from BAND[0] to BAND[1] of its size in) are inked along at least three sides, while its middle is clear (a box filled in by pen has ink there too).
+    With clear paper on all four sides it must also be round inside: ink in the corners just within the bands, where a bold drawn box is square and clear."""
+    a, c = max(1, round(BAND[0] * s)), max(2, round(BAND[1] * s))
+    if s - 2 * c < 1:
+        return False
+
+    def share(y0: int, y1: int, x0: int, x1: int) -> float:
+        return float(full[y1, x1] - full[y0, x1] - full[y1, x0] + full[y0, x0]) / max(1, (y1 - y0) * (x1 - x0))
+
+    sides = sorted([share(y + a, y + c, x + c, x + s - c + 1), share(y + s - c + 1, y + s - a + 1, x + c, x + s - c + 1),
+                    share(y + c, y + s - c + 1, x + a, x + c), share(y + c, y + s - c + 1, x + s - c + 1, x + s - a + 1)])
+    if sides[1] < THICK or share(y + c, y + s - c + 1, x + c, x + s - c + 1) >= CLEAR_MIDDLE:
+        return False
+    if clear < 4:
+        return True
+    d, w = max(1, round(ROUND_DEPTH * s)), max(1, round(ROUND_SIZE * s))
+    corners = [share(y + d, y + d + w, x + d, x + d + w), share(y + d, y + d + w, x + s - d + 1 - w, x + s - d + 1),
+               share(y + s - d + 1 - w, y + s - d + 1, x + d, x + d + w), share(y + s - d + 1 - w, y + s - d + 1, x + s - d + 1 - w, x + s - d + 1)]
+    return sum(corners) / 4 >= ROUND
 
 
 def twins(a: tuple[float, ...], b: tuple[float, ...]) -> bool:

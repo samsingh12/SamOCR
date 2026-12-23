@@ -1,6 +1,9 @@
 {
- "detector.pt": "e17db9d1c8cc444cff313b09dd9c91101a338f08aa569ab58d0564cfbe8db4cc",
- "recognizer.pt": "e50f409218d3a3cf90b5d453bcd21d1097fb7c5a0eabfca06df1f3588cf34c7a",
+ "detector.pt": "3b60a0241a9a14005b171b9fc9003a5b2919ee56a950b0f62445a5cad8da15f3",
+ "recognizer.pt": "ff9fe284febcc6acbc9e09fa0e3518d0c93d12e2184affdab3c20f833a1fc176",
  "char_counts.npz": "e3284dabfd88626bf5fa5896d2f617bf28aa84821c48970a48a36d0b44e2e3bf",
- "words.npz": "508bc4c503e53a68eb5a4f20030266022c9bc0da92a08162be8587abce75f913"
+ "words.npz": "508bc4c503e53a68eb5a4f20030266022c9bc0da92a08162be8587abce75f913",
+ "edges.pt": "cf9af5ff87410db284c060ff2069df27f510f9f2b47abddb394dec8a518b8945",
+ "recognizer_light.pt": "6c787e5c8faad3d9d7b8daa8524e9bc197d1dff4861dfdfd6d9972e0d435e009",
+ "recognizer_large.pt": "e50f409218d3a3cf90b5d453bcd21d1097fb7c5a0eabfca06df1f3588cf34c7a"
 }

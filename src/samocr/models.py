@@ -8,7 +8,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-MODEL_VERSION = "models-v2"
+MODEL_VERSION = "models-v3"
 REPOSITORY = "samsingh12/SamOCR"
 FILES = ("detector.pt", "recognizer.pt", "char_counts.npz", "words.npz")
 
@@ -47,7 +47,8 @@ def download(name: str, target: Path, expected: str | None) -> None:
 def reuse(name: str, target: Path, expected: str | None) -> bool:
     if not expected:
         return False
-    for other in sorted(target.parent.parent.glob(f"*/{name}")):
+    stem = name.split("_")[0].split(".")[0]
+    for other in sorted(target.parent.parent.glob(f"*/{stem}*")):
         if other.parent != target.parent and sha256(other) == expected:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(other, target)
