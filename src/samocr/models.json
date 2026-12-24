@@ -5,5 +5,6 @@
  "words.npz": "508bc4c503e53a68eb5a4f20030266022c9bc0da92a08162be8587abce75f913",
  "edges.pt": "cf9af5ff87410db284c060ff2069df27f510f9f2b47abddb394dec8a518b8945",
  "recognizer_light.pt": "f8d2322d3dd56bb3e4eb44311175c821abb38ad8c1352c270acf4795f379c8f7",
- "recognizer_large.pt": "e50f409218d3a3cf90b5d453bcd21d1097fb7c5a0eabfca06df1f3588cf34c7a"
+ "recognizer_large.pt": "e50f409218d3a3cf90b5d453bcd21d1097fb7c5a0eabfca06df1f3588cf34c7a",
+ "roles.pt": "85b5f52e9b14e62c980d0c7e1b2f5d9e229e7d1759b967a19c54de4592b39de3"
 }

@@ -42,23 +42,39 @@ def main(argv: list[str] | None = None) -> int:
                         "finds to be page decoration (by default they are left out)")
     parser.add_argument("--html", action="store_true", help="write each file as a web page with its headings, paragraphs, lists, tables, "
                         "pictures and tick boxes (NAME.html beside the file, or in --out)")
-    parser.add_argument("--out", help="folder for the pages --html writes")
+    parser.add_argument("--to", help="write each file in these formats, comma separated: html, pdf (searchable: each page's picture with "
+                        "the text under it), docx, xlsx (each table on its own sheet, then all the text), md, txt")
+    parser.add_argument("--out", help="folder for the files --html and --to write (default: beside each input)")
     parser.add_argument("--lang", default="en", help="language of the text, written into the web page (default: en)")
     args = parser.parse_args(argv)
+    formats = [f.strip().lower() for f in (args.to or "").split(",") if f.strip()]
+    if args.html and "html" not in formats:
+        formats.insert(0, "html")
+    if formats:
+        from samocr.formats import FORMATS
+        unknown = [f for f in formats if f not in FORMATS]
+        if unknown:
+            parser.error(f"unknown format {', '.join(unknown)}: choose from {', '.join(FORMATS)}")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
     ocr = OCR(args.models, args.device, tick_boxes=not args.no_boxes, keep_unsure=args.keep_unsure, edge_check=not args.no_edge_check,
               quality=args.quality)
     pages = parse_pages(args.pages)
-    if args.html:
-        from samocr.html import export
+    if formats:
+        from samocr.formats import convert
 
         for name in args.files:
-            target = Path(args.out or Path(name).parent) / (Path(name).stem + ".html")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(export(ocr, name, args.dpi, pages, cores=args.cores, lang=args.lang), encoding="utf-8")
-            print(target)
+            for kind, data in convert(ocr, name, formats, args.dpi, pages, cores=args.cores, lang=args.lang).items():
+                target = Path(args.out or Path(name).parent) / f"{Path(name).stem}.{kind}"
+                if target.resolve() == Path(name).resolve():
+                    target = target.with_name(f"{Path(name).stem}-ocr.{kind}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(data, str):
+                    target.write_text(data, encoding="utf-8")
+                else:
+                    target.write_bytes(data)
+                print(target)
         return 0
     output = []
     if args.cores:

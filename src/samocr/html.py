@@ -6,16 +6,20 @@ import html
 import io
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 import numpy as np
 from PIL import Image, ImageOps
 
 from samocr.detector import Box
+from samocr.grid import cells as grid_cells, filled as grid_filled, grids, inside as grid_inside
+from samocr.models import cache_dir, fetch, manifest, model_dir
 from samocr.order import reading_order
-from samocr.pipeline import OCR, PDF_DPI, Line, image_dpi
+from samocr.pipeline import OCR, PAGE_LENGTH, PDF_DPI, Line, image_dpi
+from samocr.roles import Roles, share
 
 BULLET = re.compile(r"^(?:[•·▪◦●○■►▸‣⁃∙*–—-]|\(?\d{1,3}[.)]|\(?[a-zA-Z][.)]|\(?(?:i{1,3}|iv|vi{0,3}|ix|x)[.)])\s+\S")
 ORDERED = re.compile(r"^\(?(?:\d{1,3}|[a-zA-Z]|i{1,3}|iv|vi{0,3}|ix|x)[.)]\s")
@@ -31,6 +35,11 @@ JOIN = 0.7
 SAME_SIZE = 1.3
 HEADING = 1.2
 BOLD = 1.3
+LOOK = 1.35
+COLON_HEADS = 1
+BIG_REPEAT = 1.3
+TOP_HEADS = 1
+NO_DASH = 1
 WEIGHT_CHANGE = 1.35
 MEASURE_HEIGHT = 60
 TITLE = 1.6
@@ -43,10 +52,21 @@ PICTURE_INK = 0.15
 PICTURE_TEXT = 0.3
 CHART_AREA = 0.03
 LABEL_REACH = 2.5
+RULED = 1
+GRID_PICTURE = 0.5
+GRID_FILLED = 0.5
 TABLE_ROWS = 3
 CELL_WORDS = 6
 CAPTION_GAP = 3.0
 PICTURE_WIDTH = 1200
+ROLE_HEADING = 0.5
+ROLE_NOT_HEADING = 0.05
+ROLE_TABLE = 0.4
+ROLE_KEEP_TABLE = 0.2
+ROW_JOIN = 1
+SPLIT_GAP = 0.8
+HEAD_ROWS = 2
+ROLES_FILE = "roles.pt"
 
 STYLE = """body{font-family:system-ui,sans-serif;line-height:1.5;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#111}
 section.page{border-bottom:1px solid #ccc;margin-bottom:2rem;padding-bottom:1rem}
@@ -74,6 +94,18 @@ class Block:
     level: int = 0
     tag: int = 0
     band: str = ""
+    spans: dict = field(default_factory=dict)
+
+
+def header_rows(b: Block) -> int:
+    """Rows of a table's header: the first row, and those its taller merged cells reach down to."""
+    if not b.header:
+        return 0
+    return max([1] + [h for (r, _), (h, _) in b.spans.items() if r == 0])
+
+
+def overlap(a: Box, b: Box) -> float:
+    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
 
 
 def union(a: Box, b: Box) -> Box:
@@ -217,13 +249,62 @@ def tables(rows: list[list[Line]], body: float) -> dict[int, tuple[int, list[lis
     return found
 
 
+def role_tables(rows: list[list[Line]], found: dict[int, tuple[int, list[list[float]]]], chances: np.ndarray,
+                height: int, width: int) -> dict[int, tuple[int, list[list[float]]]]:
+    table = lambda run: share(chances, span([line for row in run for line in row]), height, width, "table")
+    kept = {i: (j, cols) for i, (j, cols) in found.items() if table(rows[i:j]) >= ROLE_KEEP_TABLE}
+    taken = {k for i, (j, _) in kept.items() for k in range(i, j)}
+    i = 0
+    while i < len(rows):
+        if i in taken or table(rows[i:i + 1]) < ROLE_TABLE:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(rows) and j not in taken and table(rows[j:j + 1]) >= ROLE_TABLE:
+            j += 1
+        multi = [row for row in rows[i:j] if len(row) > 1]
+        cols = columns(multi) if len(multi) >= 2 else []
+        if len(cols) >= 2 and j - i >= TABLE_ROWS:
+            kept[i] = (j, cols)
+        i = j
+    return kept
+
+
+def pieces(line: Line, gap: float) -> list[Line]:
+    words = line.words
+    if gap <= 0 or len(words) < 2:
+        return [line]
+    parts, start = [], 0
+    for i in range(1, len(words)):
+        if words[i].box[0] - words[i - 1].box[2] > gap * tall(line):
+            parts.append(words[start:i])
+            start = i
+    parts.append(words[start:])
+    if len(parts) == 1:
+        return [line]
+    return [Line(" ".join(w.text for w in ws), (ws[0].box[0], min(w.box[1] for w in ws), ws[-1].box[2], max(w.box[3] for w in ws)),
+                 line.confidence, line.row, words=ws) for ws in parts]
+
+
+def continues(cell: str, text: str) -> bool:
+    return bool(cell) and cell[-1] not in ".!?:" and text[:1].islower()
+
+
+def carries_on(grid_row: list[str], row: list[Line], cols: list[list[float]]) -> bool:
+    above = [grid_row[column(line, cols)] for line in row]
+    return (any(continues(cell, line.text) for cell, line in zip(above, row))
+            and all(not cell or continues(cell, line.text) for cell, line in zip(above, row)))
+
+
 def cells(run: list[list[Line]], cols: list[list[float]], body: float) -> list[list[str]]:
     grid: list[list[str]] = []
     last = 0.0
     for row in run:
-        if len(row) == 1 and grid and top(row) - last < 0.5 * body:
-            k = column(row[0], cols)
-            grid[-1][k] = f"{grid[-1][k]} {row[0].text}".strip()
+        close = bool(grid) and top(row) - last < 0.5 * body
+        if close and (len(row) == 1 or ROW_JOIN and carries_on(grid[-1], row, cols)):
+            for line in row:
+                k = column(line, cols)
+                grid[-1][k] = f"{grid[-1][k]} {line.text}".strip()
         else:
             new = [""] * len(cols)
             for line in row:
@@ -438,6 +519,8 @@ def furniture(block: Block, height: float) -> str | None:
     words = block.text.split()
     top_band, foot_band = block.box[3] <= EDGE * height, block.box[1] >= (1 - EDGE) * height
     folio = FOLIO.match(block.text) and (block.box[3] <= FOLIO_EDGE * height or block.box[1] >= (1 - FOLIO_EDGE) * height)
+    if top_band and not folio and TOP_HEADS and len(words) <= 10 and (block.size >= HEADING or block.size * block.weight >= LOOK):
+        return None
     if (top_band or foot_band) and len(words) <= 12 or folio:
         return "head" if block.box[1] < height / 2 else "foot"
     return None
@@ -447,15 +530,52 @@ def heading(block: Block) -> bool:
     words = block.text.split()
     if not words or len(words) > 20 or len(block.lines) > 3 or sum(c.isalpha() for c in block.text) < 3:
         return False
-    if block.text[-1] in ".,;:":
+    if block.text[-1] in ".,;:" and not (COLON_HEADS and block.text[-1] == ":" and len(block.lines) == 1 and block.weight >= BOLD
+                                         and len(words) <= 6):
         return False
-    if block.size >= HEADING:
+    if block.size >= HEADING or (block.size * block.weight >= LOOK and len(words) <= 10):
         return True
     caps = block.text.upper() == block.text and len(words) <= 10
     numbered = NUMBERED.match(block.text) is not None and len(words) <= 14
     if len(block.lines) == 1 and section(block.text):
         return True
     return (block.weight >= BOLD and len(words) <= 14) or (caps and numbered) or ((caps or numbered) and block.weight >= 1.2)
+
+
+def role_heading(block: Block, chances: np.ndarray | None, height: int, width: int) -> bool:
+    if NO_DASH and block.text[:1] in "—–-":
+        return False
+    if chances is None:
+        return heading(block)
+    head = share(chances, block.box, height, width, "heading", "title")
+    words = block.text.split()
+    if head >= ROLE_HEADING and words and len(words) <= 20 and len(block.lines) <= 3 and sum(c.isalpha() for c in block.text) >= 3:
+        return True
+    return head >= ROLE_NOT_HEADING and heading(block)
+
+
+def head_rows(row: list[Line], chances: np.ndarray, height: int, width: int) -> list[list[Line]]:
+    if len(row) < 2 or not HEAD_ROWS:
+        return [row]
+    chance = [share(chances, line.box, height, width, "heading", "title") for line in row]
+    heads = [c >= ROLE_HEADING for c in chance]
+    if all(heads):
+        return [[Line(" ".join(line.text for line in row), span(row), min(line.confidence for line in row), row[0].row,
+                      words=[w for line in row for w in line.words])]]
+    if HEAD_ROWS < 2 or not any(heads):
+        return [row]
+    named = all(len(line.text.split()) >= 2 and sum(c.isalpha() for c in line.text) >= 6 for line, h in zip(row, heads) if h)
+    rest = [line for line, h in zip(row, heads) if not h]
+    plain = all(c < 0.2 for c, h in zip(chance, heads) if not h) and not all(FOLIO.match(line.text.strip()) for line in rest)
+    return [[line] for line in row] if named and plain else [row]
+
+
+def role_break(block: Block, line: Line, chances: np.ndarray | None, height: int, width: int) -> bool:
+    if chances is None:
+        return False
+    a = share(chances, block.lines[-1].box, height, width, "heading", "title")
+    b = share(chances, line.box, height, width, "heading", "title")
+    return max(a, b) >= ROLE_HEADING and min(a, b) < ROLE_NOT_HEADING
 
 
 def bullet_row(row: list[Line]) -> list[Line]:
@@ -485,14 +605,29 @@ def dotted(gray: np.ndarray, line: Line, covered: list[Box]) -> bool:
     return 0.12 * h <= bw <= 0.6 * h and 0.12 * h <= bh <= 0.6 * h and 0.6 <= bw / bh <= 1.6 and ink.sum() >= 0.55 * bw * bh
 
 
-def layout(image: Image.Image | np.ndarray, lines: list[Line], words: dict | None = None) -> list[Block]:
+def layout(image: Image.Image | np.ndarray, lines: list[Line], words: dict | None = None, roles: Roles | None = None) -> list[Block]:
     """The blocks of one page in reading order, from its picture and the lines read on it."""
     picture = Image.fromarray(image) if isinstance(image, np.ndarray) else ImageOps.exif_transpose(image)
     gray = np.asarray(picture.convert("L"))
     height, width = gray.shape
     lines = in_order([line for line in lines if line.text.strip()], width)
+    chances = roles.page(gray, [w.box for line in lines for w in (line.words or [line])]) if roles is not None else None
     body = body_height(lines)
-    figures = [Block("figure", box=box) for box in pictures(gray, lines, body)]
+    ruled: list[Block] = []
+    for grid in (grids(gray, body, [w.box for line in lines for w in (line.words or [line])]) if RULED else []):
+        inner = [line for line in lines if grid_inside(line, grid.box)]
+        made = grid_cells(grid, inner, body)
+        if made is None or (chances is not None and share(chances, grid.box, height, width, "picture") > GRID_PICTURE
+                            and share(chances, grid.box, height, width, "table") < ROLE_KEEP_TABLE and grid_filled(*made) < GRID_FILLED):
+            continue
+        table = Block("table", inner, grid.box)
+        table.cells, table.spans = made
+        table.header = has_header(table.cells)
+        ruled.append(table)
+    taken = {id(line) for t in ruled for line in t.lines}
+    lines = [line for line in lines if id(line) not in taken]
+    figures = [Block("figure", box=box) for box in pictures(gray, lines, body)
+               if not any(overlap(box, t.box) > 0.5 * max(1.0, (box[2] - box[0]) * (box[3] - box[1])) for t in ruled)]
     for f in figures:
         f.lines = [line for line in lines if inside(line, f.box)]
         f.text = " ".join(line.text for line in f.lines)
@@ -506,7 +641,8 @@ def layout(image: Image.Image | np.ndarray, lines: list[Line], words: dict | Non
         if len(row) == 1 and not BULLET.match(row[0].text) and dotted(gray, row[0], boxes):
             rows[r] = [Line(f"• {row[0].text}", row[0].box, row[0].confidence, row[0].row, row[0].polygon, row[0].words)]
     rows = [kept for kept in ([line for line in row if any(c.isalnum() or c in "☐☑" for c in line.text)] for row in rows) if kept]
-    lines = [line for row in rows for line in row]
+    if chances is not None:
+        rows = [part for row in rows for part in head_rows(row, chances, height, width)]
     lines = [line for row in rows for line in row]
     seen = {id(line): measures(gray, line.box) for line in lines}
     long = [line for line in lines if len(line.text) >= 25 and seen[id(line)][1] > 0] or [line for line in lines if seen[id(line)][1] > 0]
@@ -516,12 +652,24 @@ def layout(image: Image.Image | np.ndarray, lines: list[Line], words: dict | Non
     weight = {id(line): (seen[id(line)][0] / size[id(line)] / ref if ref and seen[id(line)][0] else 1.0) for line in lines}
 
     found = tables(rows, body)
+    if chances is not None:
+        found = role_tables(rows, found, chances, height, width)
     blocks: list[Block] = []
     k = 0
     while k < len(rows):
         if k in found:
             end, cols = found[k]
             run = rows[k:end]
+            if chances is not None and SPLIT_GAP > 0:
+                split = []
+                for row in run:
+                    split.append([])
+                    for line in row:
+                        for piece in pieces(line, SPLIT_GAP):
+                            size[id(piece)], weight[id(piece)] = size[id(line)], weight[id(line)]
+                            split[-1].append(piece)
+                run = split
+                cols = columns([row for row in run if len(row) > 1]) or cols
             table = Block("table", [line for row in run for line in row])
             table.box, table.cells = span(table.lines), cells(run, cols, body)
             table.header = has_header(table.cells)
@@ -532,7 +680,8 @@ def layout(image: Image.Image | np.ndarray, lines: list[Line], words: dict | Non
         k += 1
         if len(row) > 1:
             blocks.append(Block("row", row, span(row), " ".join(line.text for line in row)))
-        elif blocks and blocks[-1].kind == "p" and joins(blocks[-1], row[0], body, size, weight):
+        elif (blocks and blocks[-1].kind == "p" and joins(blocks[-1], row[0], body, size, weight)
+              and not role_break(blocks[-1], row[0], chances, height, width)):
             blocks[-1].lines.append(row[0])
             blocks[-1].box = union(blocks[-1].box, row[0].box)
         else:
@@ -551,12 +700,12 @@ def layout(image: Image.Image | np.ndarray, lines: list[Line], words: dict | Non
         if b.kind == "p":
             if CAPTION.match(b.text):
                 b.kind = "caption"
-            elif heading(b):
+            elif role_heading(b, chances, height, width):
                 b.kind = "h"
             elif BULLET.match(b.text):
                 b.kind = "li"
 
-    for f in sorted(figures, key=lambda f: f.box[1]):
+    for f in sorted(ruled, key=lambda t: t.box[1]) + sorted(figures, key=lambda f: f.box[1]):
         at = next((i for i, b in enumerate(blocks) if b.kind not in ("head", "foot") and b.box[1] >= f.box[1]
                    and across(b.box, f.box) > 0), len(blocks))
         blocks.insert(at, f)
@@ -610,16 +759,21 @@ def levels(heads: list[Block]) -> None:
             b.level = min(middle, key=lambda d: (abs(middle[d] - size), d))
 
 
-def document(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en") -> str:
-    from samocr import __version__
-
+def arrange(pages: list[tuple[int, list[Block]]], title: str) -> str:
+    """Marks running heads and feet that repeat, the title and heading levels; returns the title."""
     seen: dict[str, int] = {}
+    sizes: dict[str, list[float]] = {}
     for _, blocks in pages:
         for text in {re.sub(r"\d+", "#", b.text.lower()) for b in blocks if b.band and b.text}:
             seen[text] = seen.get(text, 0) + 1
+        for b in blocks:
+            if b.band and b.text:
+                sizes.setdefault(re.sub(r"\d+", "#", b.text.lower()), []).append(b.size)
     for _, blocks in pages:
         for b in blocks:
-            if b.band and b.kind in ("p", "row", "h") and seen.get(re.sub(r"\d+", "#", b.text.lower()), 0) >= 2:
+            key = re.sub(r"\d+", "#", b.text.lower())
+            if (b.band and b.kind in ("p", "row", "h") and seen.get(key, 0) >= 2
+                    and not (BIG_REPEAT and b.size > BIG_REPEAT * float(np.median(sizes[key])))):
                 b.kind = b.band
     heads = [b for _, blocks in pages for b in blocks if b.kind == "h"]
     if pages:
@@ -641,6 +795,35 @@ def document(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en")
                     open_.pop()
                 open_.append(b.level)
                 b.tag = min(6, len(open_) + under)
+    return title
+
+
+def grouped(blocks: list[Block]) -> list[Block | tuple[str, list[str]]]:
+    """A page's blocks without its running heads and feet, each run of list items as ("ul" or "ol", items)."""
+    flow = [b for b in blocks if b.kind not in ("head", "foot")]
+    out: list[Block | tuple[str, list[str]]] = []
+    i = 0
+    while i < len(flow):
+        if flow[i].kind != "li":
+            out.append(flow[i])
+            i += 1
+            continue
+        kind = "ol" if ORDERED.match(flow[i].text) else "ul"
+        j = i
+        while j < len(flow) and flow[j].kind == "li" and ("ol" if ORDERED.match(flow[j].text) else "ul") == kind:
+            j += 1
+        items = [b.text for b in flow[i:j]]
+        signs = [t[0] for t in items if t[0] in BULLET_SIGNS]
+        if len(signs) == len(items) and len(set(signs)) > 1:
+            items = [max(signs, key=signs.count) + t[1:] for t in items]
+        out.append((kind, items))
+        i = j
+    return out
+
+
+def page_html(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en") -> str:
+    """The web page for blocks that have been through `arrange`."""
+    from samocr import __version__
 
     esc = lambda s: html.escape(s, quote=False)
     out = ["<!DOCTYPE html>", f'<html lang="{html.escape(lang)}">', "<head>", '<meta charset="utf-8">',
@@ -656,10 +839,18 @@ def document(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en")
             return '<p class="row">' + " ".join(f"<span>{esc(line.text)}</span>" for line in b.lines) + "</p>"
         if b.kind == "table":
             rows = []
+            hidden = {(r + i, c + j) for (r, c), (h, w) in b.spans.items() for i in range(h) for j in range(w)} - set(b.spans)
             for r, row in enumerate(b.cells):
-                cell = "th" if r == 0 and b.header else "td"
+                cell = "th" if r < header_rows(b) else "td"
                 scope = ' scope="col"' if cell == "th" else ""
-                rows.append("<tr>" + "".join(f"<{cell}{scope}>{esc(c)}</{cell}>" for c in row) + "</tr>")
+                parts = []
+                for c, text in enumerate(row):
+                    if (r, c) in hidden:
+                        continue
+                    h, w = b.spans.get((r, c), (1, 1))
+                    extra = (f' rowspan="{h}"' if h > 1 else "") + (f' colspan="{w}"' if w > 1 else "")
+                    parts.append(f"<{cell}{scope}{extra}>{esc(text)}</{cell}>")
+                rows.append("<tr>" + "".join(parts) + "</tr>")
             caption = f"<caption>{esc(b.caption)}</caption>" if b.caption else ""
             return "<table>" + caption + "".join(rows) + "</table>"
         if b.kind == "figure":
@@ -672,23 +863,12 @@ def document(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en")
         head = [b for b in blocks if b.kind == "head"]
         if head:
             out.append('<header class="running">' + "".join(element(b) for b in head) + "</header>")
-        flow = [b for b in blocks if b.kind not in ("head", "foot")]
-        i = 0
-        while i < len(flow):
-            if flow[i].kind == "li":
-                kind = "ol" if ORDERED.match(flow[i].text) else "ul"
-                j = i
-                while j < len(flow) and flow[j].kind == "li" and ("ol" if ORDERED.match(flow[j].text) else "ul") == kind:
-                    j += 1
-                items = [b.text for b in flow[i:j]]
-                signs = [t[0] for t in items if t[0] in BULLET_SIGNS]
-                if len(signs) == len(items) and len(set(signs)) > 1:
-                    items = [max(signs, key=signs.count) + t[1:] for t in items]
+        for item in grouped(blocks):
+            if isinstance(item, tuple):
+                kind, items = item
                 out.append(f'<{kind} class="marks">' + "".join(f"<li>{esc(t)}</li>" for t in items) + f"</{kind}>")
-                i = j
-                continue
-            out.append(element(flow[i]))
-            i += 1
+            else:
+                out.append(element(item))
         foot = [b for b in blocks if b.kind == "foot"]
         if foot:
             out.append('<footer class="running">' + "".join(element(b) for b in foot) + "</footer>")
@@ -697,10 +877,15 @@ def document(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en")
     return "\n".join(out)
 
 
+def document(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en") -> str:
+    """The web page for the blocks of each page."""
+    return page_html(pages, arrange(pages, title), lang)
+
+
 def to_html(pages: list[tuple[Image.Image | np.ndarray, list[Line]]], title: str = "Scan", lang: str = "en",
-            words: dict | None = None) -> str:
+            words: dict | None = None, roles: Roles | None = None) -> str:
     """A web page from page pictures and the lines OCR.read found on each."""
-    return document([(n, layout(image, lines, words)) for n, (image, lines) in enumerate(pages, 1)], title, lang)
+    return document([(n, layout(image, lines, words, roles)) for n, (image, lines) in enumerate(pages, 1)], title, lang)
 
 
 def page_images(path: str | Path, dpi: float | None = None, pages: list[int] | None = None) -> Iterator[tuple[int, Image.Image, float | None]]:
@@ -723,14 +908,49 @@ def page_images(path: str | Path, dpi: float | None = None, pages: list[int] | N
             yield i + 1, ImageOps.exif_transpose(image).convert("RGB"), dpi or image_dpi(image)
 
 
-def export(ocr: OCR, path: str | Path, dpi: float | None = None, pages: list[int] | None = None, cores: int | None = None,
-           lang: str = "en") -> str:
-    """Read an image file or PDF and return it as one web page."""
+@lru_cache(maxsize=4)
+def _roles(path: str) -> Roles:
+    return Roles(path)
+
+
+def page_roles(ocr: OCR) -> Roles | None:
+    """The page finder that goes with the OCR's models, if there is one."""
+    models = getattr(ocr, "options", {}).get("models")
+    root = Path(models) if models else model_dir()
+    path = root / ROLES_FILE
+    if not path.exists() and root == cache_dir() and ROLES_FILE in manifest():
+        path = fetch(ROLES_FILE)
+    return _roles(str(path)) if path.exists() else None
+
+
+@dataclass
+class Page:
+    number: int
+    blocks: list[Block]
+    lines: list[Line]
+    width: int
+    height: int
+    dpi: float
+    picture: object = None
+
+
+def read_pages(ocr: OCR, path: str | Path, dpi: float | None = None, pages: list[int] | None = None, cores: int | None = None,
+               roles: Roles | bool | None = None, keep: Callable[[Image.Image], object] | None = None) -> list[Page]:
+    """Read an image file or PDF and lay out each page; `keep` turns each page picture into what its Page holds."""
+    roles = page_roles(ocr) if roles is None or roles is True else roles or None
     read = ocr.read_files([path], dpi, pages, cores=cores)[0] if cores else None
     lexicon = getattr(ocr.recognizer, "lexicon", None)
     words = lexicon.freq if lexicon is not None else None
     done = []
     for k, (n, image, d) in enumerate(page_images(path, dpi, pages)):
         lines = read[k] if read is not None else ocr.read(image, d)
-        done.append((n, layout(image, lines, words)))
-    return document(done, Path(path).stem, lang)
+        done.append(Page(n, layout(image, lines, words, roles), lines, image.width, image.height,
+                         d or max(image.size) / PAGE_LENGTH, keep(image) if keep else None))
+    return done
+
+
+def export(ocr: OCR, path: str | Path, dpi: float | None = None, pages: list[int] | None = None, cores: int | None = None,
+           lang: str = "en", roles: Roles | bool | None = None) -> str:
+    """Read an image file or PDF and return it as one web page; roles=False lays it out without the page finder."""
+    done = read_pages(ocr, path, dpi, pages, cores, roles)
+    return document([(p.number, p.blocks) for p in done], Path(path).stem, lang)

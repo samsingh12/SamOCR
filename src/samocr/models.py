@@ -8,7 +8,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-MODEL_VERSION = "models-v4"
+MODEL_VERSION = "models-v5"
 REPOSITORY = "samsingh12/SamOCR"
 FILES = ("detector.pt", "recognizer.pt", "char_counts.npz", "words.npz")
 
@@ -35,8 +35,13 @@ def download(name: str, target: Path, expected: str | None) -> None:
     url = os.environ.get("SAMOCR_MODEL_URL", f"https://github.com/{REPOSITORY}/releases/download/{MODEL_VERSION}").rstrip("/")
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
-        with urllib.request.urlopen(f"{url}/{name}") as response:
-            shutil.copyfileobj(response, tmp)
+        try:
+            with urllib.request.urlopen(f"{url}/{name}") as response:
+                shutil.copyfileobj(response, tmp)
+        except BaseException:
+            tmp.close()
+            os.unlink(tmp.name)
+            raise
     got = sha256(Path(tmp.name))
     if expected and got != expected:
         os.unlink(tmp.name)

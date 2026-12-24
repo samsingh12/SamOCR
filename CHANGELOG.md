@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.6
+
+- Scans to other files: `--to pdf,docx,xlsx,md,txt` (or `samocr.formats.convert`) writes, from the same layout as the web pages, a searchable PDF (each page's picture with its words laid invisibly over it, bookmarks for the title and headings), a Word file (Title and Heading styles, lists, tables with merged cells and a repeated header row, pictures with their captions), an Excel workbook (a sheet for each table, with numbers and amounts as numbers and codes like 007 as text, and a sheet with all the text), Markdown or plain text. The order form in `examples` is in every format.
+- A page finder for `--html` and `--to` (`roles.pt`): two small networks of 1.0 M parameters, their answers averaged, trained on DocLayNet's labelled pages with scan damage added. They mark headings, text, lists, tables, pictures, captions, and page headers and footers. It is downloaded the first time `--html` or `--to` is used.
+- Tables drawn with ruled lines are read from their grid, merged cells as rowspan and colspan. The lines are found against the local background, so shaded bands keep their borders. Rows under a tall header cell are header rows, and a cell over two lines stays one cell.
+- Headings: a short line a little larger and bolder than the text, or a bold one-line label ending in a colon, can be a heading, and a row the finder reads as a heading becomes one heading. A cover title repeated small as a running head, or a larger heading at the top of a page, is no longer taken for the page header, and a line starting with a dash is no heading.
+- On 84 Word, web and e-book files printed to PDF and made to look scanned, none of them used while building it, scored with the measures of OpenDataLoader Bench: 0.798 overall (reading order 0.947, tables 0.488, headings 0.735), against 0.782 for Docling 2.150.1's default converter (0.923, 0.470 and 0.738).
+- Text reading is the same as in 0.1.5: the same line detector and recognizers.
+- A model download that fails leaves no partial file behind.
+- New model files (`models-v5`): the page finder. The other seven files are the same as in `models-v4` and are copied from an earlier download when there is one.
+
 ## 0.1.5
 
 - Scan to HTML: `--html` writes a scan or PDF as a web page with its headings, paragraphs, lists, tables and pictures. Three examples in `examples`.

@@ -48,9 +48,9 @@ Tesseract is much faster. All three SamOCR sizes are more accurate, most of all 
 
 | Word F1 | Straight | 3° | 5° | 8° | 12° | -8° | Photo |
 |---|---|---|---|---|---|---|---|
-| SamOCR 0.1.5 light | 94.8 | 94.5 | 94.6 | **94.6** | 94.7 | 94.6 | 94.6 |
-| SamOCR 0.1.5 standard | 94.8 | **94.7** | 94.6 | **94.6** | 94.7 | 94.6 | 94.7 |
-| SamOCR 0.1.5 large | **95.1** | 94.4 | **94.9** | **94.6** | **94.8** | **94.8** | **95.1** |
+| SamOCR light | 94.8 | 94.5 | 94.6 | **94.6** | 94.7 | 94.6 | 94.6 |
+| SamOCR standard | 94.8 | **94.7** | 94.6 | **94.6** | 94.7 | 94.6 | 94.7 |
+| SamOCR large | **95.1** | 94.4 | **94.9** | **94.6** | **94.8** | **94.8** | **95.1** |
 | SamOCR 0.1.2 | 94.9 | 82.4 | 75.2 | 68.3 | 60.5 | 63.8 | 65.3 |
 | RapidOCR | 93.0 | 93.0 | 93.3 | 93.3 | 92.8 | 93.3 | 93.4 |
 | Tesseract | 91.7 | 80.4 | 63.7 | 35.9 | 13.0 | 47.4 | 36.5 |
@@ -80,7 +80,7 @@ New in 0.1.4, the recognizer comes in three sizes. Pick one with `--quality ligh
 | Tick boxes read right | 97.6% | **99.7%** | 95.7% |
 | Units and formulas read exactly | **91.6%** | **91.6%** | 88.9% |
 
-Times and word F1 are from the test pages above, tick boxes from 100 made-up filled forms (372 boxes), units and formulas such as mL or CuSO4 from 225 on made-up pages that were not used in training. The forms also helped me choose the 0.1.5 recognizers, so their tick-box numbers may be a bit generous.
+Times and word F1 are from the test pages above, tick boxes from 100 made-up filled forms (372 boxes), units and formulas such as mL or CuSO4 from 225 of them on made-up pages that were not used in training. The forms also helped me choose the 0.1.5 recognizers, so their tick-box numbers may be a bit generous.
 
 Large is the recognizer of 0.1.3, so choose it to keep the results of 0.1.3. It is still the best on poor scans and handwriting. Standard is the default: it takes 34 to 43% less time a page than large and is a little less accurate on poor scans, and since 0.1.5 it reads tick boxes, units and table cells better than large. Light takes another 10 to 13% less time and reads tick boxes nearly as well as standard. Light and large are downloaded the first time you use them.
 
@@ -92,7 +92,7 @@ pip install samocr
 
 No GPU? Install the CPU build of PyTorch first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
-The model files (about 82 MB) download on first use into `~/.cache/samocr` and are checked against `src/samocr/models.json`. The light and large recognizers (6 and 18 MB more) download the first time you ask for them. To use files you already have, set `SAMOCR_MODELS` to their folder.
+The model files (about 82 MB) download on first use into `~/.cache/samocr` and are checked against `src/samocr/models.json`. The light and large recognizers (6 and 18 MB more) and the page finder for `--html` and `--to` (8 MB) download the first time you ask for them. To use files you already have, set `SAMOCR_MODELS` to their folder.
 
 ## Use
 
@@ -117,15 +117,45 @@ for line in ocr.read_file("page.png")[0]:
 - Very unsure lines, mostly marks and picture texture, are left out (`--keep-unsure` or `OCR(keep_unsure=True)` keeps them). Page numbers at the top and bottom edge get a second look by another recognizer (`--no-edge-check` or `OCR(edge_check=False)` turns it off).
 - `samocr *.png --cores 8` or `ocr.read_files(paths, cores=8)` reads 8 pages at once, with about 0.9 GB of memory each. On Windows and macOS call it under `if __name__ == "__main__":` in a script.
 
-## Scan to HTML
+## Scan to HTML and other files
 
-`--html` writes each scan as a web page that keeps its headings, paragraphs, lists, tables and pictures:
+`--html` writes each scan as a web page that keeps its headings, paragraphs, lists, tables and pictures. `--to` writes other kinds of files from the same reading:
 
 ```
 samocr scan.pdf --html
+samocr scan.pdf --to pdf,docx,xlsx
 ```
 
-The `examples` folder has three scans and the pages made from them. More details in the next release.
+```python
+from samocr import OCR
+from samocr.formats import convert
+
+files = convert(OCR(), "scan.pdf", to=["html", "docx"])
+open("scan.docx", "wb").write(files["docx"])
+```
+
+`html`, `md` and `txt` come back as text, `pdf`, `docx` and `xlsx` as bytes.
+
+| `--to` | what you get |
+|---|---|
+| `html` | a web page (the same as `--html`): headings with their levels, paragraphs, lists, tables with merged cells, pictures with captions, running heads and page numbers marked as such |
+| `pdf` | a searchable PDF: each page's picture with its words laid invisibly over it, so you can search, select and copy, and bookmarks for the title and headings |
+| `docx` | a Word file with Title and Heading styles (the navigation pane and tables of contents work), lists, tables with merged cells and a repeated header row, pictures with their captions |
+| `xlsx` | an Excel workbook with a sheet for each table, where numbers and amounts like $3.50 or 12.5% are numbers and codes like 007 stay text, and a sheet with all the text |
+| `md`, `txt` | Markdown, or plain text with a form feed between pages |
+
+Two small page finders (`roles.pt`, 2.0 M parameters together, their answers averaged) look at the grey page and the word boxes and mark the eleven kinds of piece of [DocLayNet](https://github.com/DS4SD/DocLayNet), among them headings, text, lists, tables, pictures, captions, and page headers and footers. They were trained on its 69,000 labelled pages with scan damage added. Tables drawn with ruled lines are read from their lines, merged cells included; other tables from the gaps between words.
+
+How it compares, on 84 Word, web and e-book files printed to PDF and made to look scanned, none of them used while building it. The key is each file's own structure, scored with the measures of [OpenDataLoader Bench](https://github.com/opendataloader-project/opendataloader-bench): reading order, tables (TEDS, on the 36 files that have one) and headings (on the 62 that have them).
+
+| | overall | reading order | tables | headings |
+|---|---|---|---|---|
+| SamOCR 0.1.6 | **0.798** | **0.947** | **0.488** | 0.735 |
+| Docling 2.150.1, default converter | 0.782 | 0.923 | 0.470 | **0.738** |
+
+On the 200 OpenDataLoader Bench pages it was built on, also made to look scanned, Docling stays ahead: 0.888 against 0.872 overall, mostly on tables (0.898 against 0.738). Weak spots: tables without ruled lines, forms whose label and answer lines can come out as a table, and a short line under a title that can become a heading.
+
+The `examples` folder has three scans and the web pages made from them, and the order form in every format (`order_form.pdf`, `.docx`, `.xlsx`, `.md` and `.txt`).
 
 ## Models
 
@@ -136,6 +166,7 @@ The `examples` folder has three scans and the pages made from them. More details
 | `recognizer_light.pt` | light recognizer, 2.9 M parameters, only downloaded when used | 5.8 MB |
 | `recognizer_large.pt` | large recognizer (the one in 0.1.3), 9.0 M parameters, only downloaded when used | 18.1 MB |
 | `edges.pt` | second recognizer for page numbers at the edges, 9.0 M parameters | 18.1 MB |
+| `roles.pt` | page finder for `--html` and `--to`, two networks of 1.0 M parameters, only downloaded when used | 8.2 MB |
 | `char_counts.npz` | character n-gram counts | 52.7 MB |
 | `words.npz` | word list with frequencies | 1.7 MB |
 
@@ -144,6 +175,7 @@ Without `char_counts.npz` or `words.npz` you get the plain network output.
 ## Training data
 
 - Line detector: page images from DocLayNet (CDLA-Permissive-1.0).
+- Page finder: DocLayNet's labelled pages (CDLA-Permissive-1.0).
 - Line recognizer: text lines from DocLayNet and FinTabNet (CDLA-Permissive-1.0), Wikipedia text (CC BY-SA 4.0) and public-domain books printed in open fonts, NIST Special Database 19, GNHK (GoodNotes, CC BY 4.0), and other public documents and handwriting collections.
 - Character counts and word list: counted from Wikipedia (CC BY-SA 4.0). Only the counts are stored, no text.
 

@@ -134,3 +134,59 @@ def test_command_line_writes_a_page(tmp_path, monkeypatch):
     assert cli.main([str(path), "--html", "--out", str(tmp_path / "out"), "--lang", "es"]) == 0
     text = (tmp_path / "out" / "scan.html").read_text(encoding="utf-8")
     assert '<html lang="es">' in text and "Hello from a picture file" in text
+
+
+def test_a_cell_that_runs_over_two_lines_stays_one_cell():
+    from samocr.html import layout
+
+    def row(r, y, *cells):
+        return [line(t, x, y, x + 150, row=r) for t, x in zip(cells, (100, 300, 550)) if t]
+
+    lines = (row(0, 200, "Name", "Use", "Note") + row(1, 240, "Apples", "Baked in pies and", "Keep cool")
+             + row(2, 264, "", "tarts in autumn", "and dry") + row(3, 304, "Pears", "Eaten fresh", "Ripen indoors")
+             + row(4, 344, "Plums", "Dried as prunes", "Pick when soft"))
+    tables = [b for b in layout(page(), lines) if b.kind == "table"]
+    assert len(tables) == 1
+    assert tables[0].cells[1] == ["Apples", "Baked in pies and tarts in autumn", "Keep cool and dry"]
+    assert len(tables[0].cells) == 4
+
+
+def test_a_line_a_little_larger_and_bolder_is_a_heading():
+    from samocr.html import Block, heading
+    b = Block("p", [None], (0, 0, 10, 10), "Price and the placebo effect")
+    b.size, b.weight = 1.09, 1.25
+    assert heading(b)
+    b.size, b.weight = 1.0, 1.25
+    assert not heading(b)
+
+
+def test_a_bold_label_line_ending_in_a_colon_is_a_heading():
+    from samocr.html import Block, heading
+    b = Block("p", [None], (0, 0, 10, 10), "Reference frameworks:")
+    b.size, b.weight = 1.03, 1.33
+    assert heading(b)
+    b.text = "Please send the form back to the office by Friday:"
+    assert not heading(b)
+
+
+def test_a_cover_title_repeated_small_as_a_running_head_stays_a_title():
+    from samocr.html import Block, arrange
+    cover = Block("h", [None], (0, 0, 10, 2), "ACCESS PLAN 2018", size=1.7, band="head")
+    later = [Block("p", [None], (0, 0, 10, 1), "Access Plan 2018", size=0.8, band="head") for _ in range(2)]
+    body = [Block("p", [None], (0, 3, 10, 9), "Some running text on the page.") for _ in range(3)]
+    arrange([(1, [cover, body[0]]), (2, [later[0], body[1]]), (3, [later[1], body[2]])], "x")
+    assert cover.kind == "title" and [b.kind for b in later] == ["head", "head"]
+
+
+def test_a_larger_heading_at_the_top_of_a_page_is_no_running_head():
+    from samocr.html import Block, furniture
+    top = Block("p", [None], (50, 20, 400, 60), "Contents and reception", size=1.24)
+    assert furniture(top, 1000) is None
+    top.size = 0.9
+    assert furniture(top, 1000) == "head"
+
+
+def test_a_quote_attribution_starting_with_a_dash_is_no_heading():
+    from samocr.html import Block, role_heading
+    b = Block("p", [None], (0, 0, 10, 10), "\u2014Nick Petro, Jr", size=1.3, weight=1.3)
+    assert not role_heading(b, None, 100, 100)
