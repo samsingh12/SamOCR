@@ -1,7 +1,7 @@
 import numpy as np
 from PIL import Image
 
-from samocr.html import export, to_html
+from samocr.html import Block, dotted, export, known_heading, named_table, numbered_heads, to_html, without_edges
 from samocr.pipeline import Line
 
 
@@ -190,3 +190,120 @@ def test_a_quote_attribution_starting_with_a_dash_is_no_heading():
     from samocr.html import Block, role_heading
     b = Block("p", [None], (0, 0, 10, 10), "\u2014Nick Petro, Jr", size=1.3, weight=1.3)
     assert not role_heading(b, None, 100, 100)
+
+
+def test_empty_share_leaves_out_merged_cells():
+    from samocr.html import empty_share
+    assert empty_share([["a", ""], ["b", "c"]]) == 0.25
+    assert empty_share([["head", ""], ["b", "c"]], {(0, 0): (1, 2)}) == 0.0
+
+
+def test_a_wide_header_cell_does_not_merge_the_columns_under_it(monkeypatch):
+    from samocr import html
+    row = lambda y, *cells: [Line(t, (x0, y, x1, y + 10), 1.0, y) for t, x0, x1 in cells]
+    rows = [row(0, ("Party", 0, 40), ("Provisional result", 60, 160))] + [row(20 * k, ("A", 0, 30), ("12", 70, 90), ("34", 130, 150)) for k in range(1, 7)]
+    assert len(html.columns(rows)) == 3
+    monkeypatch.setattr(html, "COLUMN_COVER", 0.0)
+    assert len(html.columns(rows)) == 2
+
+
+def test_a_table_area_keeps_its_rows_when_its_columns_were_read_one_by_one():
+    from samocr import html
+    from samocr.roles import NAMES
+    cells = [("No.", 100), ("Party", 200), ("Votes", 300)]
+    lines = [Line("Results of the vote", (100, 40, 400, 55), 1.0, 0)]
+    lines += [Line(f"{t} {r}", (x, 100 + 20 * r, x + 60, 112 + 20 * r), 1.0, 1 + 4 * c + r) for c, (t, x) in enumerate(cells) for r in range(4)]
+    chances = np.zeros((len(NAMES), 50, 50), np.float32)
+    chances[NAMES.index("table"), 9:19, 8:38] = 0.9
+    areas = html.table_areas(lines, chances, 500, 500)
+    assert [[line.text for line in row] for row in areas[0]] == [[f"{t} {r}" for t, _ in cells] for r in range(4)]
+    rows = html.with_areas(html.rows_of(lines), areas)
+    assert [len(row) for row in rows] == [1, 3, 3, 3, 3]
+    area = {id(line): 0 for row in areas[0] for line in row}
+    assert list(html.area_tables(rows, area, {})) == [1]
+
+
+def test_a_header_over_two_columns_spans_them():
+    from samocr.html import cells
+    row = lambda y, *c: [Line(t, (x0, y, x1, y + 10), 1.0, y) for t, x0, x1 in c]
+    run = [row(0, ("Result", 60, 160)), row(40, ("Party", 0, 40), ("Votes", 65, 95), ("Seats", 125, 155)), row(80, ("A", 0, 10), ("12", 70, 90), ("3", 130, 150))]
+    spans = {}
+    grid = cells(run, [[0, 40], [60, 100], [120, 160]], 10, spans)
+    assert grid == [["", "Result", ""], ["Party", "Votes", "Seats"], ["A", "12", "3"]] and spans == {(0, 1): (1, 2)}
+
+
+def test_a_lone_header_between_two_columns_makes_no_column(monkeypatch):
+    from samocr import html
+    row = lambda y, *c: [Line(t, (x0, y, x1, y + 10), 1.0, y) for t, x0, x1 in c]
+    rows = [row(0, ("Port", 0, 30), ("Calls", 100, 118))] + [row(20 * k, ("A", 0, 30), ("12", 70, 90), ("34", 130, 150)) for k in range(1, 7)]
+    monkeypatch.setattr(html, "COLUMN_COVER", 0.2)
+    assert len(html.columns(rows)) == 3
+
+
+def test_numbered_paragraphs_are_no_table():
+    from samocr.html import numbered
+    rows = [[Line(f"{k}.1", (0, 20 * k, 20, 20 * k + 10), 1.0, k), Line("Please read these notes", (40, 20 * k, 200, 20 * k + 10), 1.0, k)] for k in range(4)]
+    assert numbered(rows, [[0, 20], [40, 200]]) and not numbered([[Line("2016", r[0].box, 1.0, 0), r[1]] for r in rows], [[0, 20], [40, 200]])
+
+
+def test_formulas_names_under_quotes_and_letters_of_a_logo_are_no_headings():
+    class Sure:
+        seen = None
+
+        def __init__(self, pictured):
+            self.pictured = pictured
+
+        def heading(self, block):
+            return 0.95
+
+        def chance(self, lines, *names, told=None):
+            return self.pictured
+
+    def is_heading(text, pictured=0.0):
+        return known_heading(Block("p", [line(text, 100, 100, 500)], (100, 100, 500, 130), text), Sure(pictured))
+
+    assert is_heading("Results") and is_heading("Methods – Part 2") and is_heading("IV")
+    assert not is_heading("NaOH + H+ → Na+ + H2O")
+    assert not is_heading("Target pH of 5.5 =")
+    assert not is_heading("—Robert Christgau")
+    assert not is_heading("Ni", pictured=0.5)
+    assert not is_heading("• Ethical Standards")
+
+
+def test_a_number_on_a_line_of_its_own_joins_the_heading_below():
+    block = lambda text, y, kind="h": Block(kind, [line(text, 100, y, 400)], (100, y, 400, y + 20), text)
+    assert [b.text for b in numbered_heads([block("4.2", 100), block("Results", 125)], None)] == ["4.2 Results"]
+    assert [b.text for b in numbered_heads([block("4.2", 100), block("5 Results", 125)], None)] == ["4.2", "5 Results"]
+    assert [b.text for b in numbered_heads([block("4.2", 100), block("Results", 300)], None)] == ["4.2", "Results"]
+
+
+def test_two_rules_hold_a_table_only_with_its_caption():
+    rows = [[line(a, 100, y, 200), line(b, 300, y, 380)] for y, a, b in ((140, "Year", "Sales"), (170, "2021", "14"), (200, "2022", "19"))]
+    caption, text = [line("Table 2. Sales by year", 100, 90, 400)], [line("Sales went up in the second year of the plan again", 100, 90, 700)]
+    assert named_table([caption, *rows], 1, 3, 130, 230, 600, 20)
+    assert not named_table([text, *rows], 1, 3, 130, 230, 600, 20)
+
+
+def test_a_bullet_the_reader_left_out_is_seen_beside_specks():
+    paper = np.full((200, 600), 235, np.uint8)
+    text = line("Keep a copy of this form", 100, 80, 420, 30)
+    ys, xs = np.mgrid[:200, :600]
+    assert dotted(paper, text, [text.box]) == ""
+    dot = paper.copy()
+    dot[(ys - 95) ** 2 + (xs - 60) ** 2 <= 16] = 30
+    dot[88:90, 40:42] = dot[104, 75] = 30
+    assert dotted(dot, text, [text.box]) == "•"
+    ring = paper.copy()
+    apart = np.hypot(ys - 95, xs - 60)
+    ring[(apart <= 6.5) & (apart >= 4.5)] = 30
+    assert dotted(ring, text, [text.box]) == "◦"
+    assert dotted(dot, text, [text.box, (20, 82, 70, 108)]) == ""
+    two = dot.copy()
+    two[(ys - 95) ** 2 + (xs - 80) ** 2 <= 16] = 30
+    assert dotted(two, text, [text.box]) == ""
+
+
+def test_a_picture_stops_where_the_caption_begins():
+    assert without_edges((100, 100, 500, 400), [(150, 390, 450, 420)]) == (100, 100, 500, 390)
+    assert without_edges((100, 100, 500, 400), [(150, 80, 450, 110)]) == (100, 110, 500, 400)
+    assert without_edges((100, 100, 500, 400), [(150, 200, 450, 230), (600, 390, 800, 420)]) == (100, 100, 500, 400)

@@ -1,6 +1,6 @@
 # Supply Order Form
 
-## Riverside Community Library, Main Street
+Riverside Community Library, Main Street
 
 ## 1. Your details
 

@@ -37,6 +37,17 @@ def test_small_regions_need_a_sure_score():
     assert boxes[0][0] < 4 * 3 < boxes[0][2]
 
 
+def test_small_regions_level_with_a_line_are_kept():
+    scores = np.zeros((40, 90), np.float32)
+    for y in (10, 14, 18):
+        scores[y, 30] = 0.95
+        scores[y, 40:52] = 1.0
+    scores[25, 30] = 0.95
+    heights = np.full_like(scores, np.log(4.0))
+    boxes = [box for box, _ in lines_from_maps(scores, heights)]
+    assert sum(box[0] < 125 for box in boxes) == 3
+
+
 def test_detector_output_is_a_quarter_of_the_input():
     model = LineDetector(width=16, depth=1).eval()
     with torch.no_grad():

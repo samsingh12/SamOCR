@@ -3,14 +3,15 @@ from __future__ import annotations
 import multiprocessing
 import re
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 from samocr import boxes as tick_boxes
 from samocr.detector import Box, LineDetector, boxes_from_maps, score_maps, text_height, tilt_from_maps
+from samocr.gutters import parted
 from samocr.models import cache_dir, fetch, model_dir
 from samocr.order import reading_order
 from samocr.recognizer import Recognizer
@@ -42,6 +43,16 @@ SIGNS = (tick_boxes.TICKED, tick_boxes.EMPTY)
 KEEP_FIRST = True
 OVERLAP = 0.2
 DOUBLE = 0.5
+AMOUNT = re.compile(r"\(?(\d{1,3}(,\d{3})+(\.\d+)?|\d+\.\d\d?|\d+\))\)?")
+ANY_AMOUNT = re.compile(r"[-–—]|\D.*\d.*|[\d.,]+\)?")
+PRICE = re.compile(r"[Ss](?=\(?\d{1,3}(,\d{3})+(\.\d+)?\)?$)")
+SIGN_REACH = 9
+TURN_SETS = {"": (), "sideways": (-90, 90), "drawing": (-90, 90, -30, 30, -60, 60)}
+TURNED_SURE = 0.8
+TURNED_SHORT_SURE = 0.95
+TURNED_LONG = 1.1
+TURNED_TAKEN = 0.3
+TURNED_INSIDE = 0.6
 
 Point = tuple[float, float]
 
@@ -88,6 +99,29 @@ def overlaps(a: Box, b: Box, share: float = OVERLAP) -> bool:
     w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
     smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
     return w > 0 and h > 0 and w * h > share * smaller
+
+
+def share_inside(inner: list[Point], outer: list[Point]) -> float:
+    """The share of polygon `inner`'s area that lies inside polygon `outer`, counted on a coarse grid."""
+    xs, ys = zip(*inner)
+    x0, y0 = min(xs), min(ys)
+    size = max(max(xs) - x0, max(ys) - y0, 1.0)
+    step = max(1.0, size / 64)
+    w, h = int((max(xs) - x0) / step) + 2, int((max(ys) - y0) / step) + 2
+    masks = []
+    for polygon in (inner, outer):
+        image = Image.new("1", (w, h), 0)
+        ImageDraw.Draw(image).polygon([((x - x0) / step, (y - y0) / step) for x, y in polygon], fill=1)
+        masks.append(np.asarray(image, bool))
+    area = masks[0].sum()
+    return float((masks[0] & masks[1]).sum() / area) if area else 0.0
+
+
+def meet(a: list[Point], b: list[Point]) -> bool:
+    """The boxes around two polygons touch."""
+    ax, ay = zip(*a)
+    bx, by = zip(*b)
+    return min(ax) <= max(bx) and min(bx) <= max(ax) and min(ay) <= max(by) and min(by) <= max(ay)
 
 
 def polygon_box(polygon: list[Point], shape: tuple[int, ...]) -> Box:
@@ -181,6 +215,34 @@ def read_once(lines: list[Line]) -> list[Line]:
     rows = {r: k for k, r in enumerate(sorted({line.row for line in out}))}
     for line in out:
         line.row = rows[line.row]
+    return out
+
+
+def dollar_signs(lines: list[Line]) -> list[Line]:
+    """The lines with each S that stands before an amount of money read as the dollar sign it is."""
+    signs = [w.box for line in lines for w in line.words if w.text == "$"]
+    starts = sorted((line.words[0] for line in lines if line.words), key=lambda w: w.box[0])
+
+    def beside(word: Word) -> Word | None:
+        x0, y0, x1, y1 = word.box
+        return next((w for w in starts if w is not word and -0.2 * (y1 - y0) <= w.box[0] - x1 <= SIGN_REACH * (y1 - y0)
+                     and min(w.box[3], y1) - max(w.box[1], y0) > 0.5 * min(y1 - y0, w.box[3] - w.box[1])), None)
+
+    def money(word: Word, after: Word | None) -> bool:
+        after = after or beside(word)
+        if after is None:
+            return False
+        in_line = any(min(b[2], word.box[2]) > max(b[0], word.box[0]) for b in signs)
+        return bool(AMOUNT.fullmatch(after.text) or in_line and ANY_AMOUNT.fullmatch(after.text))
+
+    out = []
+    for line in lines:
+        words = [replace(w, text="$") if w.text in ("S", "s") and money(w, line.words[k + 1] if k + 1 < len(line.words) else None)
+                 else replace(w, text=PRICE.sub("$", w.text)) if PRICE.match(w.text) else w for k, w in enumerate(line.words)]
+        if any(a is not b for a, b in zip(words, line.words)) and line.text == " ".join(w.text for w in line.words):
+            sure = max(line.confidence, UNSURE_BELOW) if len(words) == 1 else line.confidence
+            line = replace(line, text=" ".join(w.text for w in words), words=words, confidence=sure)
+        out.append(line)
     return out
 
 
@@ -281,11 +343,14 @@ class OCR:
     """Line detection and recognition for page images and PDFs."""
 
     def __init__(self, models: str | Path | None = None, device: str = "cpu", tick_boxes: bool = True, keep_unsure: bool = False,
-                 edge_check: bool = True, quality: str = "standard"):
+                 edge_check: bool = True, quality: str = "standard", turned: str = ""):
         if quality not in QUALITIES:
             raise ValueError(f"quality must be one of: {', '.join(QUALITIES)}")
+        if turned not in TURN_SETS:
+            raise ValueError(f"turned must be one of: {', '.join(k for k in TURN_SETS if k)}")
         self.options = {"models": models, "device": device, "tick_boxes": tick_boxes, "keep_unsure": keep_unsure, "edge_check": edge_check,
-                        "quality": quality}
+                        "quality": quality, "turned": turned}
+        self.turns = TURN_SETS[turned]
         root = Path(models) if models else model_dir()
         self.detector = LineDetector.from_file(root / "detector.pt", device)
         self.tick_boxes = tick_boxes
@@ -301,6 +366,55 @@ class OCR:
         if edge_check and not edges.exists() and root == cache_dir():
             edges = fetch("edges.pt")
         self.edges = Recognizer(edges, root / "char_counts.npz", root / "words.npz", device) if edge_check and edges.exists() else None
+
+    def turned_lines(self, page: np.ndarray, scale: float, polygons: list[list[Point]], texts: list[str]) -> tuple[list[tuple], set[int]]:
+        """Lines running sideways or slanted, found on turned copies of the page and read upright.
+
+        Returns (text, confidence, polygon, words) for each new line, in the page's coordinates, and the lines of the upright
+        pass that they replace: shorter readings lying mostly inside a new line."""
+        candidates = []
+        for turn_by in self.turns:
+            turned = turn(page, turn_by)
+            scores, heights, factor = score_maps(self.detector, turned, scale)
+            for box, slope in boxes_from_maps(scores, heights, factor, turned):
+                polygon = turn_back(corners(box, slope), turn_by, turned.shape, page.shape)
+                if any(meet(polygon, q) and share_inside(polygon, q) > TURNED_TAKEN and len(texts[j].strip()) > 3
+                       for j, q in enumerate(polygons)):
+                    continue
+                crop = crop_line(turned, box, slope)
+                if crop is not None:
+                    candidates.append((turn_by, turned.shape, box, slope, crop, polygon))
+        if not candidates:
+            return [], set()
+        read = self.recognizer.read([c[4] for c in candidates])
+        taken: list[list[Point]] = []
+        out, replaced = [], set()
+        for i in sorted(range(len(candidates)), key=lambda k: -read[k][1]):
+            text, confidence, glyphs = read[i]
+            letters = text.replace(" ", "")
+            if not any(c.isalnum() for c in letters) or confidence < (TURNED_SURE if len(letters) > 2 else TURNED_SHORT_SURE):
+                continue
+            turn_by, shape, box, slope, _, polygon = candidates[i]
+            if len(letters) < 2 or box[2] - box[0] < TURNED_LONG * (box[3] - box[1]):
+                continue
+            if any(meet(polygon, q) and (share_inside(polygon, q) > TURNED_TAKEN or share_inside(q, polygon) > TURNED_TAKEN) for q in taken):
+                continue
+            covers, blocked = set(), False
+            for j, q in enumerate(polygons):
+                if j in replaced or not meet(polygon, q):
+                    continue
+                if share_inside(q, polygon) >= TURNED_INSIDE and len(texts[j].replace(" ", "")) < len(letters):
+                    covers.add(j)
+                elif share_inside(polygon, q) > TURNED_TAKEN:
+                    blocked = True
+                    break
+            if blocked:
+                continue
+            replaced |= covers
+            taken.append(polygon)
+            words = [(w, turn_back(p, turn_by, shape, page.shape), c) for w, p, c in line_words(text, glyphs, box, slope, [])]
+            out.append((text, confidence, polygon, words))
+        return out, replaced
 
     def decoration(self, crops: list[np.ndarray], boxes: list[Box], read: list[tuple], height: int) -> tuple[set[int], dict[int, str]]:
         if self.edges is None:
@@ -345,31 +459,49 @@ class OCR:
             found += [(box, slope) for box, slope in boxes_from_maps(*first, page)
                       if HEIGHT_RANGE[0] <= (box[3] - box[1]) * first[2] <= HEIGHT_RANGE[1] and not any(overlaps(box, other) for other in taken)]
         crops, boxes, slopes = [], [], []
-        for box, slope in found:
+        for box, slope in parted(page, found):
             crop = crop_line(page, box, slope)
             if crop is not None:
                 crops.append(crop)
                 boxes.append(box)
                 slopes.append(slope)
-        if not crops:
+        if not crops and not self.turns:
             return []
-        read = self.recognizer.read(crops)
-        drop, trim = self.decoration(crops, boxes, read, page.shape[0])
+        read = self.recognizer.read(crops) if crops else []
+        drop, trim = self.decoration(crops, boxes, read, page.shape[0]) if crops else (set(), {})
         texts = [trim.get(i, text) for i, (text, *_) in enumerate(read)]
         if drop:
             keep = [i for i in range(len(crops)) if i not in drop]
             crops, boxes, slopes, read, texts = ([part[i] for i in keep] for part in (crops, boxes, slopes, read, texts))
-            if not crops:
+            if not crops and not self.turns:
+                return []
+        extra: list[tuple] = []
+        replaced: set[int] = set()
+        if self.turns:
+            extra, replaced = self.turned_lines(page, scale, [corners(b, sl) for b, sl in zip(boxes, slopes)], texts)
+            if not crops and not extra:
                 return []
         squares: dict[int, list[dict]] = {}
-        if self.tick_boxes:
+        if self.tick_boxes and crops:
             texts = [text.translate(tick_boxes.OWNED) for text in texts]
             texts, squares = mark_boxes(texts, boxes, tick_boxes.find(page, scale))
             texts = [settle(text, read[i][2], boxes[i], slopes[i], page, i in squares) if tick_boxes.OWN in text else text
                      for i, text in enumerate(texts)]
         lines = []
-        for r, group in enumerate(reading_order(boxes, page.shape[1], slopes, texts)):
+        n = len(boxes)
+        everything = (boxes + [polygon_box(e[2], page.shape) for e in extra], slopes + [0.0] * len(extra), texts + [e[0] for e in extra])
+        for r, group in enumerate(reading_order(everything[0], page.shape[1], everything[1], everything[2])):
             for i in group:
+                if i in replaced:
+                    continue
+                if i >= n:
+                    text, confidence, polygon, found = extra[i - n]
+                    if angle:
+                        polygon = turn_back(polygon, angle, page.shape, original.shape)
+                        found = [(w, turn_back(p, angle, page.shape, original.shape), c) for w, p, c in found]
+                    words = [Word(w, polygon_box(p, original.shape), c, p) for w, p, c in found]
+                    lines.append(Line(text, polygon_box(polygon, original.shape), confidence, r, polygon, words))
+                    continue
                 polygon = corners(boxes[i], slopes[i])
                 found = line_words(texts[i], read[i][2], boxes[i], slopes[i], squares.get(i, []))
                 if angle:
@@ -378,7 +510,7 @@ class OCR:
                 box = polygon_box(polygon, original.shape) if angle or slopes[i] else boxes[i]
                 words = [Word(w, polygon_box(p, original.shape), c, p) for w, p, c in found]
                 lines.append(Line(texts[i], box, read[i][1], r, polygon, words))
-        lines = read_once(lines)
+        lines = dollar_signs(read_once(lines))
         return lines if self.keep_unsure else [line for line in lines if not unsure(line, original.shape[0])]
 
     def read_files(self, paths: list[str | Path], dpi: float | None = None, pages: list[int] | None = None,

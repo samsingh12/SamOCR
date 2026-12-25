@@ -8,7 +8,7 @@ I needed OCR for scanned pages in a document project I am working on. The open t
 
 ## How it works
 
-![How SamOCR reads a page](https://raw.githubusercontent.com/samsingh12/SamOCR/main/docs/architecture.svg?v=4)
+![How SamOCR reads a page](https://raw.githubusercontent.com/samsingh12/SamOCR/main/docs/architecture.svg?v=5)
 
 A small convolutional network finds the text lines and a CTC transformer reads each one. If the reader is unsure about a line, it checks it again against letter counts and a word list.
 
@@ -18,9 +18,9 @@ A small convolutional network finds the text lines and a CTC transformer reads e
 
 | Word F1 | Clean | Good scan | Poor scan |
 |---|---|---|---|
-| SamOCR light | 94.8 | 94.9 | 88.5 |
-| SamOCR standard | 94.8 | 94.9 | 89.1 |
-| SamOCR large | **95.1** | **95.1** | **90.3** |
+| SamOCR light | 94.8 | 94.9 | 88.4 |
+| SamOCR standard | 94.9 | 95.0 | 89.1 |
+| SamOCR large | **95.1** | **95.2** | **90.3** |
 | RapidOCR | 92.8 | 93.2 | 83.1 |
 | Tesseract | 91.8 | 91.8 | 74.8 |
 
@@ -48,9 +48,9 @@ Tesseract is much faster. All three SamOCR sizes are more accurate, most of all 
 
 | Word F1 | Straight | 3° | 5° | 8° | 12° | -8° | Photo |
 |---|---|---|---|---|---|---|---|
-| SamOCR light | 94.8 | 94.5 | 94.6 | **94.6** | 94.7 | 94.6 | 94.6 |
-| SamOCR standard | 94.8 | **94.7** | 94.6 | **94.6** | 94.7 | 94.6 | 94.7 |
-| SamOCR large | **95.1** | 94.4 | **94.9** | **94.6** | **94.8** | **94.8** | **95.1** |
+| SamOCR light | 94.8 | 94.5 | 94.6 | **94.6** | 94.7 | 94.6 | 94.5 |
+| SamOCR standard | 94.8 | **94.6** | 94.7 | **94.6** | 94.7 | 94.7 | 94.6 |
+| SamOCR large | **95.1** | **94.6** | **94.9** | **94.6** | **94.9** | **94.8** | **95.1** |
 | SamOCR 0.1.2 | 94.9 | 82.4 | 75.2 | 68.3 | 60.5 | 63.8 | 65.3 |
 | RapidOCR | 93.0 | 93.0 | 93.3 | 93.3 | 92.8 | 93.3 | 93.4 |
 | Tesseract | 91.7 | 80.4 | 63.7 | 35.9 | 13.0 | 47.4 | 36.5 |
@@ -61,8 +61,8 @@ The 172 phone photos of the GNHK test set: notes, letters, lists and forms from 
 
 | GNHK test photos | Handwritten entries read right | Printed entries read right | Neighbours kept |
 |---|---|---|---|
-| SamOCR light | 85.1% | 91.4% | 77.0% |
-| SamOCR standard | 86.1% | 91.5% | 78.7% |
+| SamOCR light | 85.4% | 91.2% | 77.1% |
+| SamOCR standard | 85.9% | 91.6% | 78.3% |
 | SamOCR large | **86.4%** | 91.2% | **79.5%** |
 | RapidOCR | 73.3% | **92.9%** | 66.8% |
 
@@ -75,12 +75,12 @@ New in 0.1.4, the recognizer comes in three sizes. Pick one with `--quality ligh
 | Recognizer weights | 2.9 M | 3.8 M | 9.0 M |
 | Model file | 5.8 MB | 7.6 MB | 18.1 MB |
 | Seconds a page, good scan | **1.4** | 1.6 | 2.8 |
-| Word F1, good scan | 94.9 | 94.9 | **95.1** |
-| Word F1, poor scan | 88.5 | 89.1 | **90.3** |
-| Tick boxes read right | 97.6% | **99.7%** | 95.7% |
-| Units and formulas read exactly | **91.6%** | **91.6%** | 88.9% |
+| Word F1, good scan | 94.9 | 95.0 | **95.2** |
+| Word F1, poor scan | 88.4 | 89.1 | **90.3** |
+| Tick boxes read right | 98.1% | **99.7%** | 95.7% |
+| Units and formulas read exactly | 90.2% | **94.7%** | 88.9% |
 
-Times and word F1 are from the test pages above, tick boxes from 100 made-up filled forms (372 boxes), units and formulas such as mL or CuSO4 from 225 of them on made-up pages that were not used in training. The forms also helped me choose the 0.1.5 recognizers, so their tick-box numbers may be a bit generous.
+Times and word F1 are from the test pages above, tick boxes from 100 made-up filled forms (372 boxes), units and formulas such as mL or CuSO4 from 225 of them on made-up pages that were not used in training. The forms also helped me choose the 0.1.5 recognizers that these were trained from, so their tick-box numbers may be a bit generous.
 
 Large is the recognizer of 0.1.3, so choose it to keep the results of 0.1.3. It is still the best on poor scans and handwriting. Standard is the default: it takes 34 to 43% less time a page than large and is a little less accurate on poor scans, and since 0.1.5 it reads tick boxes, units and table cells better than large. Light takes another 10 to 13% less time and reads tick boxes nearly as well as standard. Light and large are downloaded the first time you use them.
 
@@ -92,7 +92,7 @@ pip install samocr
 
 No GPU? Install the CPU build of PyTorch first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
-The model files (about 82 MB) download on first use into `~/.cache/samocr` and are checked against `src/samocr/models.json`. The light and large recognizers (6 and 18 MB more) and the page finder for `--html` and `--to` (8 MB) download the first time you ask for them. To use files you already have, set `SAMOCR_MODELS` to their folder.
+The model files (about 82 MB) download on first use into `~/.cache/samocr` and are checked against `src/samocr/models.json`. The light and large recognizers (6 and 18 MB more) and the three layout files for `--html` and `--to` (25 MB together) download the first time you ask for them. To use files you already have, set `SAMOCR_MODELS` to their folder.
 
 ## Use
 
@@ -112,6 +112,7 @@ for line in ocr.read_file("page.png")[0]:
 - `OCR.read(image, dpi=None)` takes a NumPy array or a PIL image. Without `dpi` the scale is guessed from the page.
 - Boxes are `(x0, y0, x1, y1)` in pixels of the input. `line.polygon` has the corners of a tilted line, and `line.words` has each word with its own box and confidence.
 - Lines come back in reading order. The cells of a table row share a `row` number, and on a form an answer written under its label comes right after it.
+- `--turned sideways` or `OCR(turned="sideways")` also reads text turned on its side, and `--turned drawing` text at any angle (see Engineering drawings). Both are off by default because the page is read several times.
 - Tick boxes come out as ☑ or ☐ (`--no-boxes` or `OCR(tick_boxes=False)` to turn off).
 - `--quality light`, `standard` or `large`, or `OCR(quality="large")`, picks the recognizer size (see Three sizes). Standard is the default.
 - Very unsure lines, mostly marks and picture texture, are left out (`--keep-unsure` or `OCR(keep_unsure=True)` keeps them). Page numbers at the top and bottom edge get a second look by another recognizer (`--no-edge-check` or `OCR(edge_check=False)` turns it off).
@@ -144,18 +145,48 @@ open("scan.docx", "wb").write(files["docx"])
 | `xlsx` | an Excel workbook with a sheet for each table, where numbers and amounts like $3.50 or 12.5% are numbers and codes like 007 stay text, and a sheet with all the text |
 | `md`, `txt` | Markdown, or plain text with a form feed between pages |
 
-Two small page finders (`roles.pt`, 2.0 M parameters together, their answers averaged) look at the grey page and the word boxes and mark the eleven kinds of piece of [DocLayNet](https://github.com/DS4SD/DocLayNet), among them headings, text, lists, tables, pictures, captions, and page headers and footers. They were trained on its 69,000 labelled pages with scan damage added. Tables drawn with ruled lines are read from their lines, merged cells included; other tables from the gaps between words.
+How the layout is found:
+
+- A page finder (`roles.pt`, two networks) looks at the grey page and the word boxes and marks headings, text, lists, tables, pictures, captions, footnotes, and page headers and footers. A leaning page is straightened first.
+- The reading order comes from the white space: the page is split at its longest white gap between two pieces of text, and each part is split again the same way. Tables and boxed text stay whole.
+- Line networks (`lines.pt`) look at each line with its neighbours and decide what is a heading and where a paragraph ends.
+- Table networks (`tables.pt`) decide which words share a cell, a row and a column and which cells span several. Drawn lines, pale lines and shaded cells help them, but a table does not need any.
+- Contents pages come out as lists, captions beside a picture stay with it, and footnotes come after the last column. A bullet the reader left out is looked for in the picture.
+- A table, paragraph or list item that runs over the end of a page comes out in one piece. Only the searchable PDF and the plain text keep the pages as they are.
 
 How it compares, on 84 Word, web and e-book files printed to PDF and made to look scanned, none of them used while building it. The key is each file's own structure, scored with the measures of [OpenDataLoader Bench](https://github.com/opendataloader-project/opendataloader-bench): reading order, tables (TEDS, on the 36 files that have one) and headings (on the 62 that have them).
 
 | | overall | reading order | tables | headings |
 |---|---|---|---|---|
-| SamOCR 0.1.6 | **0.798** | **0.947** | **0.488** | 0.735 |
-| Docling 2.150.1, default converter | 0.782 | 0.923 | 0.470 | **0.738** |
+| SamOCR 0.1.7 | **0.851** | **0.959** | **0.649** | **0.793** |
+| SamOCR 0.1.6 | 0.798 | 0.947 | 0.488 | 0.735 |
+| Docling 2.150.1 | 0.782 | 0.923 | 0.470 | 0.738 |
 
-On the 200 OpenDataLoader Bench pages it was built on, also made to look scanned, Docling stays ahead: 0.888 against 0.872 overall, mostly on tables (0.898 against 0.738). Weak spots: tables without ruled lines, forms whose label and answer lines can come out as a table, and a short line under a title that can become a heading.
+Tables alone, 566 of them on 460 more pages made to look scanned: annual reports and medical articles from [FinTabNet](https://developer.ibm.com/exchanges/data/all/fintabnet/) and [PubTables-1M](https://github.com/microsoft/table-transformer), whose cells are known. No page comes from a document used in training. The table networks learned from other pages of the same two collections, so this is their home ground. 1.0 means every cell, span and word is right (TEDS), and a table that was not found counts as 0.
+
+| | annual reports | medical articles |
+|---|---|---|
+| SamOCR 0.1.7 | **0.914** | **0.888** |
+| SamOCR 0.1.6 | 0.533 | 0.554 |
+| Docling 2.150.1 | 0.833 | 0.788 |
+
+On the 200 OpenDataLoader Bench pages I built it on, also made to look scanned, it gets 0.934 overall against 0.888 for Docling (0.1.6: 0.872). Weak spots: tables inside tables, forms with boxes side by side, words inside charts and screenshots that come out as text, and bold lines that look like headings but were not meant as one.
+
+Finding the layout adds about half of the reading time: 0.8 s a page on one core of a Ryzen 7 5700X.
 
 The `examples` folder has three scans and the web pages made from them, and the order form in every format (`order_form.pdf`, `.docx`, `.xlsx`, `.md` and `.txt`).
+
+## Engineering drawings
+
+`--turned drawing` reads dimensions and notes at any angle and keeps signs like Ø, ±, ° and R. On the seven sample drawings of [eDOCr2](https://github.com/javvi51/edocr2), which were not used in training, a dimension counts when every number and sign in it is right:
+
+| | dimensions right, of 80 |
+|---|---|
+| SamOCR 0.1.7, `--turned drawing` | **59** |
+| SamOCR 0.1.7 | 38 |
+| SamOCR 0.1.6 | 29 |
+
+It reads the page several times, so a sheet takes about six times as long: 7 seconds instead of 1 on one core. Tolerance frames and very small or crossed-out dimensions are still often missed.
 
 ## Models
 
@@ -166,7 +197,9 @@ The `examples` folder has three scans and the web pages made from them, and the 
 | `recognizer_light.pt` | light recognizer, 2.9 M parameters, only downloaded when used | 5.8 MB |
 | `recognizer_large.pt` | large recognizer (the one in 0.1.3), 9.0 M parameters, only downloaded when used | 18.1 MB |
 | `edges.pt` | second recognizer for page numbers at the edges, 9.0 M parameters | 18.1 MB |
-| `roles.pt` | page finder for `--html` and `--to`, two networks of 1.0 M parameters, only downloaded when used | 8.2 MB |
+| `roles.pt` | page finder for `--html` and `--to`, two networks of 2.0 M and 3.2 M parameters, only downloaded when used | 10.3 MB |
+| `tables.pt` | table networks for `--html` and `--to`, six of 0.5 to 1.4 M parameters, only downloaded when used | 10.2 MB |
+| `lines.pt` | line networks for `--html` and `--to`, two of 0.7 M and 1.7 M parameters, only downloaded when used | 4.7 MB |
 | `char_counts.npz` | character n-gram counts | 52.7 MB |
 | `words.npz` | word list with frequencies | 1.7 MB |
 
@@ -181,6 +214,9 @@ Without `char_counts.npz` or `words.npz` you get the plain network output.
 
 ## Tried and dropped
 
+- Two table networks instead of six, to save 6 MB and time: medical tables 0.872 against 0.878, annual reports 0.900 against 0.905. The six stayed.
+- A stricter rule for headings that end in a colon, because form labels like "Date:" were taken for headings: 19 fewer of those, but 6 real headings lost too. Not kept.
+- Made-up Word and form pages as extra training for the line networks: no better. The page finder did get better with them, so they stayed there.
 - An even bigger recognizer, 27 M weights instead of large's 9 M. Better on handwriting in made-up forms (94.4% of 891 entries read right against 88.9%), but no better on new people's handwriting (GNHK test lines: 14.9% of letters wrong against 13.7%) and about twice as slow. I kept the smaller one.
 - The 27 M recognizer only as a second look at unsure lines: a little better on poor scans (word F1 89.9 against 89.5), a little worse on clean pages, no better on new handwriting, and 10 to 40% slower. Not kept.
 - Reading each line in 8 pixel steps instead of 4, to make the recognizer faster: 40 to 55% more letters wrong. Stopped.

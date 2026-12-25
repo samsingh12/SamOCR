@@ -37,6 +37,9 @@ def main(argv: list[str] | None = None) -> int:
                         "(default: one page at a time with PyTorch's own number of threads)")
     parser.add_argument("--keep-unsure", action="store_true", help="keep lines read with little confidence and no sure word "
                         "(by default they are left out: most are marks or picture texture read as letters)")
+    parser.add_argument("--turned", choices=["sideways", "drawing"], default="",
+                        help="also read text turned on its side (sideways), or at any angle as on engineering drawings (drawing); "
+                             "each turn reads the page again, so this is slower")
     parser.add_argument("--no-boxes", action="store_true", help="do not look for tick boxes (by default each is written as \u2611 or \u2610)")
     parser.add_argument("--no-edge-check", action="store_true", help="keep short numbers at the top and bottom edges that a second reading "
                         "finds to be page decoration (by default they are left out)")
@@ -59,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
 
     ocr = OCR(args.models, args.device, tick_boxes=not args.no_boxes, keep_unsure=args.keep_unsure, edge_check=not args.no_edge_check,
-              quality=args.quality)
+              quality=args.quality, turned=args.turned)
     pages = parse_pages(args.pages)
     if formats:
         from samocr.formats import convert

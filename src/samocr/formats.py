@@ -8,6 +8,7 @@ import re
 import struct
 import zipfile
 import zlib
+from dataclasses import replace
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
@@ -15,6 +16,7 @@ import numpy as np
 from PIL import Image
 
 from samocr.html import BULLET_SIGNS, Block, Page, arrange, grouped, header_rows, page_html, read_pages
+from samocr.page_breaks import mended
 from samocr.pipeline import OCR
 
 FORMATS = ("html", "pdf", "docx", "xlsx", "md", "txt")
@@ -95,8 +97,9 @@ def markdown(pages: list[Page], title: str) -> str:
                 out.append((f"*{item.caption}*\n\n" if item.caption else "") + md_table(item))
             elif item.kind == "figure":
                 alt = item.text.replace("]", "").replace("\n", " ")
-                out.append((f"![{alt}]({item.picture})" if item.picture else "<!-- image -->")
-                           + (f"\n\n*{item.caption}*" if item.caption else ""))
+                image = f"![{alt}]({item.picture})" if item.picture else "<!-- image -->"
+                caption = [f"*{item.caption}*"] if item.caption else []
+                out.append("\n\n".join(caption + [image] if item.above else [image] + caption))
             else:
                 out.append(md_text(pieces_text(item).replace("\t", " ")))
     return "\n\n".join(s for s in out if s) + "\n"
@@ -240,7 +243,7 @@ def word_picture(b: Block, p: Page, media: list[bytes], width: float, height: fl
 
 def docx(pages: list[Page], title: str, lang: str = "en") -> bytes:
     """A Word document: the title, headings by level, paragraphs, lists, tables, pictures with their alt text and captions,
-    and a page break where each scanned page ends."""
+    and a page break where each scanned page ends unless its text goes on."""
     size = (8.5, 11.0)
     if pages and all(5 <= v <= 17 for v in (pages[0].width / pages[0].dpi, pages[0].height / pages[0].dpi)):
         size = (pages[0].width / pages[0].dpi, pages[0].height / pages[0].dpi)
@@ -249,7 +252,7 @@ def docx(pages: list[Page], title: str, lang: str = "en") -> bytes:
     body: list[str] = []
     media: list[bytes] = []
     for k, p in enumerate(pages):
-        if k:
+        if k and not p.runs_on:
             body.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
         body += [para(pieces_text(b), "PageFurniture") for b in p.blocks if b.kind == "head"]
         for item in grouped(p.blocks):
@@ -264,9 +267,8 @@ def docx(pages: list[Page], title: str, lang: str = "en") -> bytes:
                     body.append(para(item.caption, "Caption"))
                 body.append(word_table(item, int(width * TWIPS)))
             elif item.kind == "figure":
-                body.append(word_picture(item, p, media, width, height))
-                if item.caption:
-                    body.append(para(item.caption, "Caption"))
+                parts = [word_picture(item, p, media, width, height)] + ([para(item.caption, "Caption")] if item.caption else [])
+                body += parts[::-1] if item.above else parts
             else:
                 body.append(para(pieces_text(item)))
         body += [para(pieces_text(b), "PageFurniture") for b in p.blocks if b.kind == "foot"]
@@ -586,14 +588,17 @@ def convert(ocr: OCR, path: str | Path, to: tuple[str, ...] | list[str] = ("html
         raise ValueError(f"unknown format: {', '.join(unknown)} (choose from {', '.join(FORMATS)})")
     read = read_pages(ocr, path, dpi, pages, cores, roles, keep=pdf_picture if "pdf" in to else None)
     title = arrange([(p.number, p.blocks) for p in read], Path(path).stem)
+    lexicon = getattr(ocr.recognizer, "lexicon", None)
+    whole, on = mended([p.blocks for p in read], lexicon.freq if lexicon is not None else None)
+    flowing = [replace(p, blocks=blocks, runs_on=k in on) for k, (p, blocks) in enumerate(zip(read, whole))]
     out: dict[str, str | bytes] = {}
     for kind in to:
         if kind == "html":
-            out[kind] = page_html([(p.number, p.blocks) for p in read], title, lang)
+            out[kind] = page_html([(p.number, p.blocks) for p in flowing], title, lang)
         elif kind == "md":
-            out[kind] = markdown(read, title)
+            out[kind] = markdown(flowing, title)
         elif kind == "txt":
             out[kind] = text(read, title)
         else:
-            out[kind] = WRITERS[kind](read, title, lang)
+            out[kind] = WRITERS[kind](read if kind == "pdf" else flowing, title, lang)
     return out

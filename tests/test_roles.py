@@ -58,6 +58,12 @@ def test_a_finder_that_sees_a_table_makes_one_from_aligned_rows(tmp_path):
     assert "table" not in none
 
 
+def test_cells_with_only_a_dash_or_a_sign_stay_in_the_table(tmp_path):
+    rows = [("Name", "Count", "Price"), ("Apples", "—", "3.50"), ("Pears", "7", "—"), ("Plums", "30", "9.00")]
+    lines = [line(t, 100 + 250 * k, 200 + 40 * r, 200 + 250 * k, row=r) for r, row in enumerate(rows) for k, t in enumerate(row)]
+    table, = layout(np.full((1100, 850), 255, np.uint8), lines, roles=saved(tmp_path, "table"))
+    assert table.cells == [["Name", "Count", "Price"], ["Apples", "—", "3.50"], ["Pears", "7", "—"], ["Plums", "30", "9.00"]]
+
 
 def test_export_finds_the_finder_beside_the_models(tmp_path):
     from samocr.html import page_roles
@@ -80,6 +86,17 @@ def test_a_section_number_apart_from_its_title_makes_one_heading(tmp_path):
     gray = np.full((1100, 850), 255, np.uint8)
     heads = [b.text for b in layout(gray, lines, roles=saved(tmp_path, "heading")) if b.kind == "h"]
     assert "3. Results" in heads
+
+
+def test_a_finder_with_attention_is_kept_when_joined(tmp_path):
+    torch.manual_seed(0)
+    net = RoleNet((8, 16, 16, 24, 24), attend=1)
+    torch.nn.init.normal_(net.place)
+    torch.save({"state": net.state_dict(), "widths": (8, 16, 16, 24, 24), "attend": 1}, tmp_path / "a.pt")
+    joined([tmp_path / "a.pt"], tmp_path / "one.pt")
+    gray = np.full((1100, 850), 255, np.uint8)
+    a, one = (Roles(tmp_path / n).page(gray, [(100, 100, 600, 130)]) for n in ("a.pt", "one.pt"))
+    assert np.allclose(a, one) and np.allclose(a.sum(0), 1, atol=1e-4)
 
 
 def test_a_joined_finder_averages_answers_of_both_sizes(tmp_path):

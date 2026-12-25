@@ -15,8 +15,8 @@
 <rect x="380" y="16" width="150" height="100" rx="8" fill="#eef4fb" stroke="#5b8bc9" stroke-width="1.4"/>
 <text x="455.0" y="45.5" font-size="15" font-weight="bold" fill="#2f5f9e" text-anchor="middle">Line recognizer</text>
 <text x="455.0" y="67.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">CNN + transformer</text>
-<text x="455.0" y="84.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">6 layers, CTC output</text>
-<text x="455.0" y="101.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">9.0 M weights, 18 MB</text>
+<text x="455.0" y="84.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">4 layers, CTC output</text>
+<text x="455.0" y="101.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">3.8 M weights, 7.6 MB</text>
 <line x1="534" y1="66.0" x2="558" y2="66.0" stroke="#5b8bc9" stroke-width="1.5" marker-end="url(#arrow)"/>
 <rect x="562" y="16" width="150" height="100" rx="8" fill="#eef4fb" stroke="#5b8bc9" stroke-width="1.4"/>
 <text x="637.0" y="45.5" font-size="15" font-weight="bold" fill="#2f5f9e" text-anchor="middle">Decoding</text>

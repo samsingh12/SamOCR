@@ -12,10 +12,12 @@ TRAIN_SCALE = 2.0
 CORE = 0.4
 INSET = 0.25
 THRESHOLD = 0.5
-MIN_AREA = 2
 SMALL_AREA = 3
 SMALL_PEAK = 0.9
 ALONE_ROWS = 4
+STACK_IN_LINE = 0.8
+STACK_REACH = 90
+STACK_WIDTH = 5
 ALONE_COLUMNS = 3
 ALONE_SCORE = 0.25
 STRIDE = 4
@@ -139,12 +141,31 @@ def alone(scores: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> bool:
     return len(components(window >= ALONE_SCORE)) <= 1
 
 
+def in_rows(patch: tuple, weak: list[tuple], patches: list[tuple]) -> bool:
+    """Whether the small patches above and below this one stand level with lines beside them, as signs and digits in a table's column do
+    and pieces of sideways text do not."""
+    left, right = patch[0] - ALONE_COLUMNS, patch[2] + ALONE_COLUMNS
+    column = [p for p in weak if p[0] <= right and p[2] >= left]
+    stack, new = [], [patch]
+    while new:
+        p = new.pop()
+        stack.append(p)
+        new += [q for q in column if q not in stack and q not in new and q[1] <= p[3] + ALONE_ROWS + 1 and q[3] >= p[1] - ALONE_ROWS - 1]
+
+    def level(p: tuple) -> bool:
+        return any(abs(p[1] + p[3] - q[1] - q[3]) <= 2 and (ALONE_COLUMNS < q[0] - p[2] <= STACK_REACH or ALONE_COLUMNS < p[0] - q[2] <= STACK_REACH) for q in patches)
+
+    small = [p for p in stack if p[2] - p[0] <= STACK_WIDTH]
+    return sum(map(level, small)) >= STACK_IN_LINE * len(small)
+
+
 def lines_from_maps(scores: np.ndarray, heights: np.ndarray, threshold: float = THRESHOLD) -> list[tuple[Box, float]]:
-    lines = []
-    for x0, y0, x1, y1, area, slope, center in components(scores >= threshold):
-        if area < MIN_AREA:
-            continue
-        if area < SMALL_AREA and (scores[y0:y1 + 1, x0:x1 + 1].max() < SMALL_PEAK or not alone(scores, x0, y0, x1, y1)):
+    lines, patches = [], components(scores >= threshold)
+    weak = components(scores >= ALONE_SCORE) if any(p[4] < SMALL_AREA for p in patches) else []
+    for patch in patches:
+        x0, y0, x1, y1, area, slope, center = patch
+        if area < SMALL_AREA and (scores[y0:y1 + 1, x0:x1 + 1].max() < SMALL_PEAK
+                                  or not (area > 1 and alone(scores, x0, y0, x1, y1) or in_rows(patch, weak, patches))):
             continue
         region = scores[y0:y1 + 1, x0:x1 + 1] >= threshold
         height = float(np.exp(np.median(heights[y0:y1 + 1, x0:x1 + 1][region]))) * STRIDE
@@ -193,7 +214,7 @@ def score_maps(model: LineDetector, page: np.ndarray, scale: float = TRAIN_SCALE
 
 def text_height(scores: np.ndarray, heights: np.ndarray, threshold: float = THRESHOLD) -> float:
     found = heights[scores >= threshold]
-    return float(np.exp(np.median(found))) * STRIDE if len(found) >= MIN_AREA else 0.0
+    return float(np.exp(np.median(found))) * STRIDE if len(found) >= 2 else 0.0
 
 
 def boxes_from_maps(scores: np.ndarray, heights: np.ndarray, factor: float, page: np.ndarray) -> list[tuple[Box, float]]:

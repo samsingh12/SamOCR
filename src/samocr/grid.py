@@ -10,7 +10,6 @@ from samocr.detector import Box
 from samocr.pipeline import Line
 
 INK_BELOW_PAPER = 50
-LOCAL = 1
 SIDE = 2.5
 UPRIGHT = 1.5
 COVER = 0.6
@@ -19,6 +18,20 @@ FULL = 0.9
 UNDER = 0.75
 FULL_LINES = 0.7
 OPEN_ROWS = 2
+ONE_COLUMN_ROWS = 3
+OPEN_SIDES = 1.5
+OPEN_ENDS = 1.0
+PALE = 8
+PALE_NOISE = 5.0
+PALE_RUN = 1.0
+PALE_SIDE = 4.0
+PALE_THICK = 0.25
+PALE_EVEN = 0.9
+SHADE = 5
+SHADE_NOISE = 4.0
+SHADE_SEEN = 0.4
+FAINT_COVER = 0.4
+SHADE_SIDE = 2.5
 
 
 @dataclass
@@ -28,6 +41,17 @@ class Grid:
     xs: list[float]
     across: list[tuple[float, float, float]]
     down: list[tuple[float, float, float]]
+    faint: bool = False
+
+
+def window(a: np.ndarray, size: int, op) -> np.ndarray:
+    """np.maximum or np.minimum over a centred run of `size` pixels along each row."""
+    b = np.pad(a, ((0, 0), (size // 2, size - 1 - size // 2)), constant_values=0 if op is np.maximum else 255)
+    span = 1
+    while span * 2 <= size:
+        b = op(b[:, :-span], b[:, span:])
+        span *= 2
+    return op(b[:, :a.shape[1]], b[:, size - span:size - span + a.shape[1]])
 
 
 def runs(mask: np.ndarray, length: int) -> list[tuple[int, int, int]]:
@@ -83,16 +107,6 @@ def thinned(edges: list[float], least: float) -> list[float]:
     return keep
 
 
-def window(a: np.ndarray, size: int, op) -> np.ndarray:
-    """np.maximum or np.minimum over a centred run of `size` pixels along each row."""
-    b = np.pad(a, ((0, 0), (size // 2, size - 1 - size // 2)), constant_values=0 if op is np.maximum else 255)
-    span = 1
-    while span * 2 <= size:
-        b = op(b[:, :-span], b[:, span:])
-        span *= 2
-    return op(b[:, :a.shape[1]], b[:, size - span:size - span + a.shape[1]])
-
-
 def background(gray: np.ndarray, size: int) -> np.ndarray:
     """The page with its thin dark marks closed over: lines and letters go, filled bands and pictures stay."""
     g = np.ascontiguousarray(gray, dtype=np.uint8)
@@ -102,13 +116,10 @@ def background(gray: np.ndarray, size: int) -> np.ndarray:
     return g
 
 
-def grids(gray: np.ndarray, body: float, boxes: list[Box] | None = None) -> list[Grid]:
-    """The ruled grids on a page picture: groups of drawn lines across and down that meet, with two or more of each."""
+def rules(gray: np.ndarray, body: float) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """The drawn lines on a page picture: across (y, x0, x1) and down (x, y0, y1)."""
     thick = max(6.0, 0.4 * body)
-    if LOCAL:
-        ink = gray.astype(np.int16) < background(gray, 2 * int(thick) + 1).astype(np.int16) - INK_BELOW_PAPER
-    else:
-        ink = gray < float(np.percentile(gray, 90)) - INK_BELOW_PAPER
+    ink = gray.astype(np.int16) < background(gray, 2 * int(thick) + 1).astype(np.int16) - INK_BELOW_PAPER
     wide, tall = ink.copy(), ink.copy()
     wide[1:] |= ink[:-1]
     wide[:-1] |= ink[1:]
@@ -116,6 +127,91 @@ def grids(gray: np.ndarray, body: float, boxes: list[Box] | None = None) -> list
     tall[:, :-1] |= ink[:, 1:]
     across = strokes(wide, max(12, int(SIDE * body)), thick)
     down = strokes(np.ascontiguousarray(tall.T), max(12, int(UPRIGHT * body)), thick)
+    return across, down
+
+
+def faint(gray: np.ndarray, body: float, drawn: tuple[list, list]) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """Pale lines and the edges of shaded cells, across and down: what a table may show in place of drawn lines."""
+    across, down = shades(gray, body)
+    return across + pale(gray, body, drawn[0], PALE_SIDE), down + pale(gray.T, body, drawn[1], UPRIGHT)
+
+
+def averaged(a: np.ndarray, size: int) -> np.ndarray:
+    """The mean over a centred run of `size` pixels along each row."""
+    padded = np.pad(a, ((0, 0), (size // 2 + 1, size - 1 - size // 2)), mode="edge")
+    total = np.cumsum(padded, axis=1, dtype=np.float64)
+    return ((total[:, size:] - total[:, :-size]) / size).astype(np.float32)
+
+
+def pale(gray: np.ndarray, body: float, found: list[tuple[float, float, float]], side: float) -> list[tuple[float, float, float]]:
+    """Lines across too faint for `rules`: rows that are, all along, a little darker than the paper on both sides of them."""
+    g = gray.astype(np.float32)
+    level = averaged(g, max(9, int(PALE_RUN * body)))
+    step = max(4, int(round(0.2 * body)))
+    beside = np.full(g.shape, -1.0, np.float32)
+    beside[step:-step] = np.minimum(level[:-2 * step], level[2 * step:])
+    contrast = beside - level
+    noise = 1.48 * float(np.median(np.abs(level[step:] - level[:-step])[::3, ::3]))
+    mask = contrast > max(PALE, PALE_NOISE * noise)
+    mask[1:-1] |= mask[:-2] & mask[2:]
+    fine, out = averaged(g, 5), []
+    for y, x0, x1 in strokes(np.ascontiguousarray(mask), max(20, int(side * body)), max(6.0, PALE_THICK * body)):
+        if any(abs(y - at) <= 0.3 * body and min(x1, e) - max(x0, s) > 0.8 * (x1 - x0) for at, s, e in found):
+            continue
+        r = int(round(y))
+        depth = float(contrast[r, x0:x1].mean())
+        dark = beside[r, x0:x1] - fine[max(0, r - 1):r + 2, x0:x1].min(axis=0)
+        if float((dark > 0.5 * depth).mean()) >= PALE_EVEN:
+            out.append((y, x0, x1))
+    return out
+
+
+def even(level: np.ndarray, size: int, most: float) -> bool:
+    """Whether the brightness along an edge changes only from one filled cell to the next."""
+    size = min(len(level), size)
+    padded = np.pad(level, (size // 2, size - 1 - size // 2), mode="edge")
+    around = np.median(np.lib.stride_tricks.sliding_window_view(padded, size), axis=1)
+    return float((np.abs(level - around) <= most).mean()) >= PALE_EVEN
+
+
+def shades(gray: np.ndarray, body: float) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """The long straight edges of filled bands and cells: across (y, x0, x1) and down (x, y0, y1)."""
+    b = max(4, int(round(0.2 * body)))
+    h, w = gray.shape[0] // b, gray.shape[1] // b
+    blocks = gray[:h * b, :w * b].reshape(h, b, w, b).swapaxes(1, 2).reshape(h, w, b * b)
+    light, dark = (np.partition(blocks, at, axis=2)[:, :, at].astype(np.uint8) for at in (3 * b * b // 4, b * b // 4))
+    light, dark = background(light, 5).astype(np.int16), 255 - background(255 - dark, 5).astype(np.int16)
+    out: tuple[list, list] = ([], [])
+    for edges, plain, inked, side in ((out[0], light, dark, SHADE_SIDE), (out[1], light.T, dark.T, UPRIGHT)):
+        step = np.zeros(plain.shape, np.int16)
+        step[1:-1] = plain[2:] - plain[:-2]
+        least = max(SHADE, SHADE_NOISE * 1.48 * float(np.median(np.abs(step))))
+        for m in (plain, inked):
+            rise = np.zeros(m.shape, np.int16)
+            rise[1:-1] = m[2:] - m[:-2]
+            for sign in (1, -1):
+                for at, x0, x1 in strokes(np.ascontiguousarray(sign * rise > least), max(3, int(side * body / b)), 3.0, gap=1):
+                    r = int(round(at))
+                    if not 0 < r < len(m) - 1 or (m is inked and float((sign * step[r, x0:x1] > least).mean()) < SHADE_SEEN):
+                        continue
+                    if all(even(v, max(3, int(UPRIGHT * body / b)), 0.5 * least) for v in (m[r - 1, x0:x1], m[r + 1, x0:x1])):
+                        edges.append(((at + 0.5) * b, x0 * b, x1 * b))
+    return out
+
+
+def grids(gray: np.ndarray, body: float, boxes: list[Box] | None = None, drawn: tuple[list, list] | None = None) -> list[Grid]:
+    """The ruled grids on a page picture: groups of drawn lines across and down that meet, with two or more of each (one
+    column of boxed rows counts when it has ONE_COLUMN_ROWS rows). Grids that need faint lines come first, marked as such."""
+    drawn = drawn if drawn is not None else rules(gray, body)
+    firm = meeting(*drawn, set(), gray.shape, body, boxes or [])
+    more = faint(gray, body, drawn)
+    soft = set(more[0]) | set(more[1])
+    return (meeting(drawn[0] + more[0], drawn[1] + more[1], soft, gray.shape, body, boxes or []) if soft else []) + firm
+
+
+def meeting(across: list[tuple[float, float, float]], down: list[tuple[float, float, float]], soft: set[tuple[float, float, float]],
+            shape: tuple[int, ...], body: float, boxes: list[Box]) -> list[Grid]:
+    """Groups of lines across and down that meet, as grids; with `soft` lines given, only the grids that have some of them."""
     tol = max(3.0, 0.5 * body)
     lines = [("a", *s) for s in across] + [("d", *s) for s in down]
     parent = list(range(len(lines)))
@@ -138,20 +234,47 @@ def grids(gray: np.ndarray, body: float, boxes: list[Box] | None = None) -> list
     for members in groups.values():
         a = [lines[i][1:] for i in members if lines[i][0] == "a"]
         d = [lines[i][1:] for i in members if lines[i][0] == "d"]
+        if soft and not soft & {*a, *d}:
+            continue
         columns = merged_positions([x for x, _, _ in d], tol)
-        a = [s for s in a if not stray(s, columns, tol, boxes or [], body)]
-        if len(a) < 2 or len(d) < 2:
+        a = [s for s in a if not stray(s, columns, tol, boxes, body)]
+        if len(a) < 2 or len(d) < (1 if OPEN_SIDES else 2):
             continue
         ys = thinned(merged_positions([y for y, _, _ in a], tol), THIN * body)
-        xs = thinned(merged_positions([x for x, _, _ in d], tol), THIN * body)
-        if len(ys) < 3 or len(xs) < 3:
+        xs = with_sides(thinned(merged_positions([x for x, _, _ in d], tol), THIN * body), a, body) if OPEN_SIDES else thinned(merged_positions([x for x, _, _ in d], tol), THIN * body)
+        if len(d) < 2 and (len(xs) < 3 or d[0][2] - d[0][1] < 0.8 * (ys[-1] - ys[0])):
+            continue
+        ys = with_ends(ys, d, body)
+        if soft and len(ys) >= 3 and len(xs) >= 3:
+            xs = [xs[0], *(x for x in xs[1:-1] if covered(d, x, ys[0], ys[-1], tol) >= FAINT_COVER), xs[-1]]
+            ys = [ys[0], *(y for y in ys[1:-1] if covered(a, y, xs[0], xs[-1], tol) >= FAINT_COVER), ys[-1]]
+        if soft and (len(ys) < 4 or len(xs) < 3):
+            continue
+        if len(ys) < 3 or len(xs) < 2 or (len(xs) == 2 and (not ONE_COLUMN_ROWS or len(ys) < ONE_COLUMN_ROWS + 1)):
             continue
         box = (min(xs[0], min(x0 for _, x0, _ in a)), min(ys[0], min(y0 for _, y0, _ in d)),
                max(xs[-1], max(x1 for _, _, x1 in a)), max(ys[-1], max(y1 for _, _, y1 in d)))
-        if (box[2] - box[0]) * (box[3] - box[1]) > 0.95 * gray.shape[0] * gray.shape[1]:
+        if (box[2] - box[0]) * (box[3] - box[1]) > 0.95 * shape[0] * shape[1]:
             continue
-        out.append(Grid(box, ys, xs, a, d))
+        out.append(Grid(box, ys, xs, a, d, bool(soft)))
     return out
+
+
+def with_ends(ys: list[float], down: list[tuple[float, float, float]], body: float) -> list[float]:
+    """The row edges, and the ends of the lines down where most of them reach past the outermost lines across."""
+    above = [y0 for _, y0, _ in down if y0 < ys[0] - OPEN_ENDS * body]
+    below = [y1 for _, _, y1 in down if y1 > ys[-1] + OPEN_ENDS * body]
+    places = len(merged_positions([x for x, _, _ in down], 0.5 * body))
+    least = max(2, 0.5 * places)
+    return ([float(np.median(above))] if len(above) >= least else []) + ys + ([float(np.median(below))] if len(below) >= least else [])
+
+
+def with_sides(xs: list[float], across: list[tuple[float, float, float]], body: float) -> list[float]:
+    """The column edges, and the ends of the lines across where these reach past the outermost lines down: a table open at its sides."""
+    most = max(x1 - x0 for _, x0, x1 in across)
+    long = [(x0, x1) for _, x0, x1 in across if x1 - x0 > 0.5 * most]
+    left, right = (float(np.median(ends)) for ends in zip(*long))
+    return ([left] if left < xs[0] - OPEN_SIDES * body else []) + xs + ([right] if right > xs[-1] + OPEN_SIDES * body else [])
 
 
 def stray(line: tuple[float, float, float], columns: list[float], tol: float, boxes: list[Box], body: float) -> bool:

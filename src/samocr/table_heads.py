@@ -1,0 +1,155 @@
+"""Header rows of a table: the columns each header text stands over, and the empty cells that belong to it."""
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+
+Box = tuple[float, float, float, float]
+Spans = dict[tuple[int, int], tuple[int, int]]
+
+MOST_ROWS = 8
+OPEN_COLUMN = 0.3
+GROUPED = 0.9
+YEAR = re.compile(r"(?:(?:fy|fiscal)\s?)?['’]?(?:19|20)\d\d\s?[a-z*†]?|(?:\d{1,2}/){1,2}(?:19|20)?\d\d", re.I)
+VALUE = re.compile(r"[-–—(+~<>≤≥$€£¥S ]*[\d.,][\d.,\s]*(?:[)%x*†‡a-c]|\(\w\)|\s)*|[-–—]+|n/?[am]|nm", re.I)
+
+
+def head_count(grid: list[list[str]]) -> int:
+    """How many rows stand above the first row of values; 0 when there is none among the first rows."""
+    for r, row in enumerate(grid[:MOST_ROWS]):
+        values = [text for text in row[1:] if text]
+        numbers = sum(bool(VALUE.fullmatch(text)) and not YEAR.fullmatch(text) for text in values)
+        if values and 2 * numbers >= len(values) or r and row[0] and not values:
+            return r
+    return 0
+
+
+def column_edges(grid: list[list[str]], spans: Spans, boxes: dict[tuple[int, int], Box], heads: int) -> list[tuple[float, float]] | None:
+    edges = []
+    for c in range(len(grid[0])):
+        for first in (heads, 0):
+            held = [box for (r, k), box in boxes.items() if k == c and r >= first and spans.get((r, k), (1, 1))[1] == 1]
+            if held:
+                break
+        if not held:
+            return None
+        edges.append((min(b[0] for b in held), max(b[2] for b in held)))
+    return edges if all(a[0] < b[0] for a, b in zip(edges, edges[1:])) else None
+
+
+def over(texts: list[Box], edges: list[tuple[float, float]], marks: list[tuple[int, int] | None]) -> list[tuple[int, int]]:
+    """For header texts from left to right, the run of columns each stands over: the marked one, else the runs whose
+    middles lie closest to the texts, with a small price for every column left without a header."""
+    n, m = len(edges), len(texts)
+    pitch = (edges[-1][1] - edges[0][0]) / n
+
+    def price(k: int, a: int, b: int) -> float:
+        if marks[k] is not None:
+            return 0.0 if (a, b) == marks[k] else 100.0
+        return abs((texts[k][0] + texts[k][2]) / 2 - (edges[a][0] + edges[b][1]) / 2) / pitch
+
+    @lru_cache(maxsize=None)
+    def best(k: int, start: int) -> tuple[float, tuple]:
+        if k == m:
+            return OPEN_COLUMN * (n - start), ()
+        out = (1e9, ())
+        for a in range(start, n - (m - k) + 1):
+            for b in range(a, n - (m - k) + 1):
+                rest = best(k + 1, b + 1)
+                cost = OPEN_COLUMN * (a - start) + price(k, a, b) + rest[0]
+                if cost < out[0] - 1e-6:
+                    out = (cost, ((a, b), *rest[1]))
+        return out
+
+    return list(best(0, 0)[1])
+
+
+def marked(box: Box, below: float, edges: list[tuple[float, float]], across: list) -> tuple[int, int] | None:
+    """The value columns over the line drawn under a header text, when it does not run on under the row labels."""
+    height, middle = box[3] - box[1], (box[0] + box[2]) / 2
+    for y, x0, x1 in across:
+        if box[3] - 0.4 * height <= y <= below and x0 <= middle <= x1:
+            held = [c for c, (a, b) in enumerate(edges) if x0 - 0.3 * height <= (a + b) / 2 <= x1 + 0.3 * height]
+            if held and held[0] > 0:
+                return held[0], held[-1]
+    return None
+
+
+def join_heads(grid: list[list[str]], spans: Spans, boxes: dict[tuple[int, int], Box], across: list) -> tuple[list[list[str]], Spans]:
+    heads = head_count(grid)
+    n = len(grid[0]) if grid else 0
+    edges = column_edges(grid, spans, boxes, heads) if heads and n > 2 else None
+    if edges is None:
+        return grid, spans
+    grid = [list(row) for row in grid]
+    out = {k: v for k, v in spans.items() if k[0] >= heads}
+    held: dict[tuple[int, int], tuple[int, int]] = {}
+    for r in range(heads):
+        cells = [c for c in range(1, n) if grid[r][c] and (r, c) in boxes]
+        if not cells:
+            continue
+        lower = [boxes[(r + 1, c)][3] for c in range(n) if (r + 1, c) in boxes]
+        marks = [marked(boxes[(r, c)], min(lower, default=boxes[(r, c)][3] + 40), edges, across) for c in cells]
+        if r == heads - 1 and len(cells) > 1 and not any(marks):
+            runs = [(c, c) for c in cells]
+        else:
+            runs = [(a + 1, b + 1) for a, b in over([boxes[(r, c)] for c in cells], edges[1:], [m and (m[0] - 1, m[1] - 1) for m in marks])]
+        texts = [grid[r][c] for c in cells]
+        for c in range(1, n):
+            grid[r][c] = ""
+        for (a, b), text in zip(runs, texts):
+            grid[r][a] = text
+            for c in range(a, b + 1):
+                held[(r, c)] = (a, b)
+    size = {(r, a): (1, b - a + 1) for (r, c), (a, b) in held.items() if c == a}
+    size.update({(r, 0): (1, 1) for r in range(heads) if grid[r][0]})
+    taken = set(held) | {(r, 0) for r in range(heads) if grid[r][0]}
+    for (r, a), (h, w) in sorted(size.items(), reverse=True):
+        top = r
+        while top and all((top - 1, c) not in taken for c in range(a, a + w)):
+            top -= 1
+        if top < r:
+            grid[top][a], grid[r][a] = grid[r][a], ""
+            del size[(r, a)]
+            size[(top, a)] = (r - top + 1, w)
+            taken |= {(k, c) for k in range(top, r) for c in range(a, a + w)}
+    for (r, a), (h, w) in sorted(size.items()):
+        end = r + h
+        while end < heads and all((end, c) not in taken for c in range(a, a + w)):
+            taken |= {(end, c) for c in range(a, a + w)}
+            end += 1
+        size[(r, a)] = (end - r, w)
+    for c in range(n):
+        if all((r, c) not in taken for r in range(heads)):
+            size[(0, c)] = (heads, 1)
+    out.update({k: v for k, v in size.items() if v != (1, 1)})
+    return grid, out
+
+
+def number(text: str) -> bool:
+    return bool(VALUE.fullmatch(text))
+
+
+def reach_down(grid: list[list[str]], spans: Spans, heads: int) -> Spans:
+    """The spans with first-column labels that stand for several rows covering the empty cells below them, in a table laid out that way:
+    nearly all its rows in such groups, or many of them with text beside the labels."""
+    hidden = {(r + i, c + j) for (r, c), (h, w) in spans.items() for i in range(h) for j in range(w)} - set(spans)
+    groups, r = [], heads
+    while r < len(grid):
+        h, w = spans.get((r, 0), (1, 1))
+        stop = r + h
+        if not grid[r][0].strip() or w > 1 or not any(grid[r][1:]):
+            r = stop
+            continue
+        while stop < len(grid) and (stop, 0) not in spans and (stop, 0) not in hidden and not grid[stop][0].strip() and any(grid[stop][1:]):
+            stop += 1
+        beside = [grid[k][1].strip() for k in range(r, stop) if (k, 1) not in hidden]
+        if stop - r > 1 and beside and beside[0]:
+            groups.append((r, stop, 2 * sum(map(number, beside)) > sum(map(bool, beside))))
+        r = stop
+    held = sum(b - a for a, b, _ in groups) / max(1, len(grid) - heads)
+    out = dict(spans)
+    for a, b, numbers in groups:
+        if held >= GROUPED or (len(groups) > 2 and held >= 0.5 if numbers else len(groups) > 1 or held >= 0.5):
+            out[a, 0] = (b - a, 1)
+    return out

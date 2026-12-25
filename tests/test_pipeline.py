@@ -287,3 +287,13 @@ def test_a_box_sign_with_no_square_found_takes_its_state_from_the_page_or_is_lef
     assert settle(OWN + " Yes", glyphs, box, 0.0, page(True), False) == TICKED + " Yes"
     assert settle(OWN + " Yes", glyphs, box, 0.0, page(False), False) == EMPTY + " Yes"
     assert settle(OWN + " Yes", glyphs, box, 0.0, page(None), False) == "Yes"
+
+
+def test_an_s_before_an_amount_is_a_dollar_sign():
+    def piece(text: str, x: float, y: float) -> P.Line:
+        words = [P.Word(t, (x + 60 * k, y, x + 60 * k + 10 * len(t), y + 20), 0.9) for k, t in enumerate(text.split())]
+        return P.Line(text, (x, y, words[-1].box[2], y + 20), 0.9, 0, None, words)
+
+    lines = [piece("Sales", 0, 0), piece("S", 300, 0), piece("1,250", 340, 0), piece("$", 300, 40), piece("90", 340, 40), piece("S", 300, 80), piece("77", 340, 80),
+             piece("S 4", 600, 0), piece("S1,300", 700, 0), piece("S", 900, 120)]
+    assert [line.text for line in P.dollar_signs(lines)] == ["Sales", "$", "1,250", "$", "90", "$", "77", "S 4", "$1,300", "S"]

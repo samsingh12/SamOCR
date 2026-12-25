@@ -107,3 +107,13 @@ def test_rows_under_a_tall_header_cell_are_header_rows():
     assert html.count("<th") == 4 and "<td>Math</td>" in html
     sheet = zipfile.ZipFile(io.BytesIO(F.xlsx([page], "t"))).read("xl/worksheets/sheet1.xml").decode()
     assert 'ySplit="2"' in sheet and "<v>88</v>" in sheet
+
+
+def test_a_caption_above_its_picture_stays_above():
+    found = pages()
+    for above in (False, True):
+        found[0].blocks[-1].above = above
+        text = F.markdown(found, "t")
+        assert (text.index("*Figure 1*") < text.index("![")) == above
+        xml = zipfile.ZipFile(io.BytesIO(F.docx(found, "t"))).read("word/document.xml").decode("utf-8")
+        assert (xml.index("Figure 1") < xml.index("<w:drawing")) == above

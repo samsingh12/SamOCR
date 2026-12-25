@@ -95,3 +95,39 @@ def test_a_shaded_header_band_keeps_the_lines_around_it():
 
 def test_filled_counts_a_merged_cell_once():
     assert filled([["Name", "Scores", ""], ["Ann", "", "15"]], {(0, 1): (1, 2)}) == 0.8
+
+
+def scanned(seed=0):
+    """A table with a dark header band, shaded rows and white lines down, as on a scan."""
+    image = Image.new("L", (1000, 700), 244)
+    pen = ImageDraw.Draw(image)
+    xs, ys = [80, 360, 640, 920], [100, 160, 220, 280, 340]
+    for r, (a, b) in enumerate(zip(ys, ys[1:])):
+        pen.rectangle([(xs[0], a), (xs[-1], b - 1)], fill=90 if r == 0 else 214 if r % 2 else 244)
+    for x in xs[1:-1]:
+        pen.rectangle([(x - 2, ys[0]), (x + 2, ys[-1])], fill=250)
+    pen.line([(xs[0], ys[-1]), (xs[-1], ys[-1])], fill=205, width=2)
+    pen.line([(xs[0], ys[0]), (xs[0], ys[-1])], fill=205, width=2)
+    pen.line([(xs[-1], ys[0]), (xs[-1], ys[-1])], fill=205, width=2)
+    noise = np.random.default_rng(seed).normal(0, 3, (700, 1000))
+    return np.clip(np.asarray(image) + noise, 0, 255).astype(np.uint8), xs, ys
+
+
+def test_shaded_rows_and_pale_lines_make_a_faint_grid():
+    gray, xs, ys = scanned()
+    found = [g for g in grids(gray, 24) if g.faint]
+    assert len(found) == 1
+    assert np.allclose(found[0].xs, xs, atol=8) and np.allclose(found[0].ys, ys, atol=8)
+
+
+def test_grain_and_a_shaded_box_make_no_grid():
+    noise = np.random.default_rng(1).normal(0, 6, (700, 1000))
+    assert grids(np.clip(240 + noise, 0, 255).astype(np.uint8), 24) == []
+    image = Image.new("L", (1000, 700), 244)
+    ImageDraw.Draw(image).rectangle([(100, 100), (900, 400)], fill=205)
+    assert grids(np.clip(np.asarray(image) + noise / 2, 0, 255).astype(np.uint8), 24) == []
+
+
+def test_a_drawn_grid_is_not_faint():
+    gray, _ = drawn()
+    assert [g.faint for g in grids(gray, 30)] == [False]
