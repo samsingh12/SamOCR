@@ -104,7 +104,8 @@ def test_rows_under_a_tall_header_cell_are_header_rows():
                   header=True, spans={(0, 0): (2, 1), (0, 1): (1, 2)})
     page = Page(1, [table], [], 850, 1100, 100.0)
     html = F.page_html([(1, [table])], "t", "en")
-    assert html.count("<th") == 4 and "<td>Math</td>" in html
+    assert html.count("<th scope=") == 4 and "<td>Math</td>" in html
+    assert '<colgroup span="1"></colgroup><colgroup span="2"></colgroup><thead>' in html and '<th scope="colgroup" colspan="2">Scores</th>' in html
     sheet = zipfile.ZipFile(io.BytesIO(F.xlsx([page], "t"))).read("xl/worksheets/sheet1.xml").decode()
     assert 'ySplit="2"' in sheet and "<v>88</v>" in sheet
 

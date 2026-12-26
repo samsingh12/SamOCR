@@ -67,7 +67,14 @@ def find(gray: np.ndarray, scale: float) -> list[dict]:
     row, col = _sums(fat_h, 1), _sums(fat_v, 0)
     thin_row, thin_col, full = _sums(ink, 1), _sums(ink, 0), _sums(_sums(ink, 0), 1)
     n = max(4, round(SIDES[0] * scale / 5))
-    ys, xs = np.nonzero((row[:, n:] - row[:, :-n] >= CORNER * n)[:H - n + 1, :W - n + 1] & (col[n:] - col[:-n] >= CORNER * n)[:, :W - n + 1])
+    least, most = int(SIDES[0] * scale), int(SIDES[1] * scale)
+    if min(H, W) <= least + 1:
+        return []
+    need, m = COVER * (most + 1) - (most - least) - 1e-6, least + 1
+    good = np.zeros((H, W), bool)
+    good[:H - m + 1, :W - m + 1] = (row[:H - m + 1, m:] - row[:H - m + 1, :-m] >= need) & (col[m:, :W - m + 1] - col[:-m, :W - m + 1] >= need)
+    good[:H - n + 1, :W - n + 1] &= (row[:, n:] - row[:, :-n] >= CORNER * n)[:H - n + 1, :W - n + 1] & (col[n:] - col[:-n] >= CORNER * n)[:, :W - n + 1]
+    ys, xs = np.nonzero(good)
     found = []
     for s in range(int(SIDES[0] * scale), int(SIDES[1] * scale) + 1):
         k = (ys + s + out_by + 1 < H) & (xs + s + out_by + 1 < W) & (ys > out_by) & (xs > out_by)

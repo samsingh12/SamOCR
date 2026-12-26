@@ -1,7 +1,7 @@
 import numpy as np
 from PIL import Image
 
-from samocr.html import Block, dotted, export, known_heading, named_table, numbered_heads, to_html, without_edges
+from samocr.html import Block, column_groups, dotted, export, known_heading, named_table, numbered_heads, row_labels, to_html, without_edges
 from samocr.pipeline import Line
 
 
@@ -85,8 +85,9 @@ def test_aligned_rows_become_a_table_with_a_header():
         for x, text in zip((100, 400, 600), cells):
             lines.append(line(text, x, 100 + 30 * r, x + 80, row=r))
     out = to_html([(page(), lines)])
-    assert '<table><tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Price</th></tr>' in out
-    assert "<tr><td>Pens</td><td>4</td><td>$1.20</td></tr>" in out
+    assert '<table><thead><tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Price</th></tr></thead>' in out
+    assert '<tbody><tr><th scope="row">Paper</th><td>12</td><td>$3.50</td></tr>' in out
+    assert '<tr><th scope="row">Pens</th><td>4</td><td>$1.20</td></tr>' in out
 
 
 def test_labelled_fields_stay_a_row_not_a_table():
@@ -307,3 +308,26 @@ def test_a_picture_stops_where_the_caption_begins():
     assert without_edges((100, 100, 500, 400), [(150, 390, 450, 420)]) == (100, 100, 500, 390)
     assert without_edges((100, 100, 500, 400), [(150, 80, 450, 110)]) == (100, 110, 500, 400)
     assert without_edges((100, 100, 500, 400), [(150, 200, 450, 230), (600, 390, 800, 420)]) == (100, 100, 500, 400)
+
+
+def test_the_first_column_names_the_rows_only_when_it_holds_short_different_texts():
+    table = lambda first: Block("table", cells=[["", "2009", "2010"]] + [[t, "1", "2"] for t in first], header=1)
+    assert row_labels(table(["Sales", "Costs", "Profit"]))
+    assert not row_labels(table(["1.5", "2.5", "3.5"]))
+    assert not row_labels(table(["Yes", "Yes", "Yes"]))
+    assert not row_labels(Block("table", cells=table(["Sales", "Costs"]).cells))
+
+
+def test_spanning_headings_part_the_columns_into_groups():
+    cells = [["", "Asset", "", "Liability", ""], ["", "2009", "2008", "2009", "2008"], ["Swaps", "1", "2", "3", "4"]]
+    assert column_groups(Block("table", cells=cells, header=2, spans={(0, 1): (1, 2), (0, 3): (1, 2)})) == [1, 2, 2]
+    assert column_groups(Block("table", cells=cells, header=2, spans={(0, 1): (1, 4), (1, 1): (1, 2)})) == []
+    assert column_groups(Block("table", cells=cells, header=2)) == []
+
+
+def test_a_dollar_sign_read_after_its_amount_goes_to_the_next_amount_or_before_its_own():
+    from samocr.html import moved_dollars
+    assert moved_dollars([["Gain", "$ (125,262) $", "53,791"]]) == [["Gain", "$ (125,262)", "$ 53,791"]]
+    assert moved_dollars([["Total", "1,246,120 $", "187"]]) == [["Total", "1,246,120", "$ 187"]]
+    assert moved_dollars([["", "165 $", "$ 8"]]) == [["", "$ 165", "$ 8"]]
+    assert moved_dollars([["Notes $", "12", ""], ["a", "12 $", "", "5"]]) == [["Notes $", "12", ""], ["a", "12 $", "", "5"]]

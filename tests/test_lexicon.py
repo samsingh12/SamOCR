@@ -76,3 +76,28 @@ def test_correct_on_each_word_steps_matches_the_whole_line(tmp_path):
     logp, positions = line_steps(text, alphabet, {"a": "o"})
     assert lex.correct(text, logp, alphabet) == "the big house"
     assert lex.correct(text, logp, alphabet, positions) == "the big house"
+
+
+def make_languages(path):
+    def packed(words):
+        return np.frombuffer("\n".join(words).encode(), np.uint8)
+
+    common = ["and", "der", "house", "the", "und", "zug"]
+    uses = np.array([[200, 40], [30, 190], [90, 10], [220, 50], [10, 200], [0, 80]], np.uint8)
+    np.savez(path, words="house\nthe", uses=np.array([5000, 90000]), words_de=packed(["Züge", "Haus"]), uses_de=np.array([700, 4000]),
+             languages="en de", common=packed(common), common_uses=uses)
+
+
+def test_the_language_is_told_from_the_common_words(tmp_path):
+    make_languages(tmp_path / "w.npz")
+    lex = Lexicon(tmp_path / "w.npz")
+    assert lex.language(["Der Zug und der Wagen und der Mann", "und der Tag und der Zug und der"]) == "de"
+    assert lex.language(["the house and the garden and the road", "and the house and the river"]) == "en"
+    assert lex.language(["Der Zug"]) == "en"
+    assert lex.of("en") is lex and lex.of("de") is lex.of("de")
+    assert set(lex.of("de").freq) == {"Züge", "Haus"} and [w for w, _, _ in lex.of("de").candidates("Zuge", 1)] == ["Züge"]
+
+
+def test_a_plain_word_list_knows_one_language(tmp_path):
+    make_lexicon(tmp_path / "w.npz", [("house", 5000), ("und", 300)])
+    assert Lexicon(tmp_path / "w.npz").language(["und der und der und der und der und der und der und der"]) == "en"

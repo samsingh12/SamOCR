@@ -11,6 +11,8 @@ import torch
 from torch import nn
 
 from samocr.pipeline import Line, Word
+from samocr.section_net import SECTION, load as load_section
+from samocr.table_head import shape_head, stub_rows
 
 PIECE_GAP = 0.8
 MAX_PIECES = 600
@@ -21,6 +23,8 @@ ROOM_FEATURES = 7
 WORD_IDS = 4096
 PAIRS = 12
 CUT = 0.5
+OWN_HEAD = 1  # the networks that tell tables apart also name the header cells and the text outside the table
+OWN_MEMBER = 1
 LINE_CELLS = 0.7
 LINE_ROWS = 0.5
 LEAN_MOST = 0.04
@@ -28,6 +32,8 @@ LEAN_PAIRS = 10
 LEAN_GAIN = 1.05
 NUMBER = re.compile(r"^[(\-$€£¥]*[\d.,]*\d[\d.,]*%?\)?$")
 SIGNS = re.compile(r"[$€£¥%()]")
+BESIDE_APART = 0.5
+OVER_APART = 0.8
 
 
 def visual_lines(lines: list[Line]) -> list[list[Line]]:
@@ -339,14 +345,22 @@ class TableNet(nn.Module):
         return logits, self.member(x)[..., 0], self.head(x)[..., 0]
 
 
-def load(path: str) -> list[TableNet]:
+class Nets(list):
+    """The networks of a tables file; `sections` marks the rows that title a section, when the file has that network."""
+
+    sections = None
+
+
+def load(path: str) -> Nets:
     """The networks in a tables file: one, or several whose guesses are averaged."""
     saved = torch.load(path, map_location="cpu", weights_only=True)
-    nets = []
+    nets = Nets()
     for one in saved.get("nets", [saved]):
         net = TableNet(**one["config"])
         net.load_state_dict({k: v.float() if v.is_floating_point() else v for k, v in one["state"].items()})
         nets.append(net.eval())
+    if "sections" in saved:
+        nets.sections = load_section(saved["sections"])
     return nets
 
 
@@ -395,6 +409,60 @@ def line_votes(row: np.ndarray, line_of: np.ndarray) -> np.ndarray:
     return (on @ row @ on.T / np.outer(size, size))[at][:, at]
 
 
+def clash(place: list[tuple[int, int, int, int]], spots: np.ndarray) -> tuple[int, int] | None:
+    """Two cells put in one place, the upper one first."""
+    order = sorted(range(len(place)), key=lambda k: (spots[k, 1] + spots[k, 3]) / 2)
+    for i, a in enumerate(order):
+        for b in order[i + 1:]:
+            (r0, r1, c0, c1), (s0, s1, d0, d1) = place[a], place[b]
+            if max(r0, s0) < min(r1, s1) and max(c0, d0) < min(c1, d1) and (spots[b, 1] + spots[b, 3]) / 2 > spots[a, 3]:
+                return a, b
+    return None
+
+
+def side(spot: np.ndarray, upper: np.ndarray, lower: np.ndarray) -> int:
+    """Where a cell stands beside two others, one above the other: 0 the upper row, 1 the lower one, 2 both."""
+    beside = [min(spot[3], o[3]) - max(spot[1], o[1]) > 0.2 * min(spot[3] - spot[1], o[3] - o[1]) for o in (upper, lower)]
+    if beside[0] != beside[1]:
+        return int(beside[1])
+    y, ya, yb = ((o[1] + o[3]) / 2 for o in (spot, upper, lower))
+    return 0 if y < ya + 0.3 * (yb - ya) else 1 if y > ya + 0.7 * (yb - ya) else 2
+
+
+def part_rows(place: list[tuple[int, int, int, int]], spots: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """Where two cells share a place, the lower one begins where the upper one ends, in a new row if they had the same one."""
+    place = list(place)
+    for _ in range(len(place)):
+        pair = clash(place, spots)
+        if pair is None:
+            break
+        a, b = pair
+        (r0, r1, c0, c1), (s0, s1, d0, d1) = place[a], place[b]
+        if s0 > r0:
+            place[a] = (r0, s0, c0, c1)
+        elif s1 > r1:
+            place[b] = (r1, s1, d0, d1)
+        else:
+            r = s0
+            for k, (t0, t1, e0, e1) in enumerate(place):
+                at = 0 if k == a else 1 if k == b else side(spots[k], spots[a], spots[b])
+                if t0 > r:
+                    t0, t1 = t0 + 1, t1 + 1
+                elif t1 > r:
+                    t0, t1 = r + 1 if t0 == r and at == 1 else t0, t1 + 1 if t1 > r + 1 or at else t1
+                place[k] = (t0, t1, e0, e1)
+            place[a], place[b] = (r0, r + 1, c0, c1), (r + 1, max(s1 + 1, r + 2), d0, d1)
+    return place
+
+
+def cell_votes(votes: np.ndarray, cells: list[list[int]]) -> np.ndarray:
+    """The mean vote between the pieces of every two cells."""
+    member = np.zeros((len(cells), len(votes)))
+    for k, g in enumerate(cells):
+        member[k, g] = 1.0 / len(g)
+    return member @ votes @ member.T
+
+
 def decode(probs: np.ndarray, boxes: np.ndarray, head: np.ndarray, line_of: np.ndarray | None = None, cut: float = CUT
            ) -> tuple[list[list[int]], list[tuple[int, int, int, int]], list[bool]]:
     """Pair likeness (n, n, 3) into cells (lists of pieces), each with its rows and columns (first, last + 1) and whether
@@ -408,11 +476,7 @@ def decode(probs: np.ndarray, boxes: np.ndarray, head: np.ndarray, line_of: np.n
         same = np.minimum(same, (1 - LINE_CELLS) * row + LINE_CELLS * votes)
         row = (1 - LINE_ROWS) * row + LINE_ROWS * votes
     cells = sorted(cluster(same, cut), key=lambda g: (boxes[g, 1].min(), boxes[g, 0].min()))
-    A = np.zeros((len(cells), len(probs)))
-    for k, g in enumerate(cells):
-        A[k, g] = 1.0
-    size = np.outer(A.sum(1), A.sum(1))
-    R, C = A @ row @ A.T / size, A @ probs[:, :, 2] @ A.T / size
+    R, C = cell_votes(row, cells), cell_votes(probs[:, :, 2], cells)
     rows = bands(R, cut, np.array([boxes[g, 1].min() for g in cells]))
     cols = bands(C, cut, np.array([(boxes[g, 0].min() + boxes[g, 2].max()) / 2 for g in cells]))
     is_head = [float(np.mean(head[g])) > 0.5 for g in cells]
@@ -426,7 +490,8 @@ def decode(probs: np.ndarray, boxes: np.ndarray, head: np.ndarray, line_of: np.n
             under = [c for c, m in middle.items() if boxes[g, 0].min() - 2 <= m <= boxes[g, 2].max() + 2]
             if under:
                 cols[k] = (min(under), max(under) + 1)
-    return cells, [(r0, r1, c0, c1) for (r0, r1), (c0, c1) in zip(rows, cols)], is_head
+    place = [(r0, r1, c0, c1) for (r0, r1), (c0, c1) in zip(rows, cols)]
+    return cells, part_rows(place, np.array([[*boxes[g, :2].min(0), *boxes[g, 2:].max(0)] for g in cells])), is_head
 
 
 def inputs(lines: list[Line], across: list, down: list, body: float):
@@ -447,8 +512,9 @@ def guess(nets: list[TableNet], feats, boxes, line_of, body, v, h, looks, steps,
     says = min(o[0].shape[-1] for o in out)
     probs = np.mean([torch.sigmoid(o[0])[0, ..., :says].numpy() for o in out], 0)
     probs = (probs + probs.transpose(1, 0, 2)) / 2
-    member = np.mean([torch.sigmoid(o[1])[0].numpy() for o in out], 0)
-    head = np.mean([torch.sigmoid(o[2])[0].numpy() for o in out], 0)
+    own = [o for o, net in zip(out, nets) if net.config.get("own")] or out
+    member = np.mean([torch.sigmoid(o[1])[0].numpy() for o in (own if OWN_MEMBER else out)], 0)
+    head = np.mean([torch.sigmoid(o[2])[0].numpy() for o in (own if OWN_HEAD else out)], 0)
     return probs, member, head
 
 
@@ -505,21 +571,31 @@ def gap_between(piece: list[Word], line: Line) -> float:
     return max(line.box[0] - x, x - line.box[2], 0.0)
 
 
-def crowded(nets: list[TableNet], lines: list[Line], across: list, down: list, body: float, xs: list[float], ys: list[float]) -> float:
-    """The share of numbers over each other in one cell of a drawn grid that the networks put in different cells: near 1 in a grid
-    that leaves lines between its rows undrawn. 0 when a grid has few such numbers."""
+def grid_look(nets: list[TableNet], lines: list[Line], across: list, down: list, body: float, xs: list[float], ys: list[float]) -> tuple[bool, int]:
+    """What the networks make of a drawn grid: whether its cells hold several of theirs (most of the figures side by side in one
+    cell apart, or most of those over each other), and how many of its rows are headings."""
     ps, line_of, feats, boxes, v, h, looks, steps, room, ids = inputs(lines, across, down, body)
     if len(ps) < 4:
-        return 0.0
-    probs, _, _ = guess(nets, feats, boxes, line_of, body, v, h, looks, steps, room, ids)
+        return False, 0
+    probs, _, head = guess(nets, feats, boxes, line_of, body, v, h, looks, steps, room, ids)
     at: dict[tuple[int, int], list[int]] = {}
     for i, (x0, y0, x1, y1) in enumerate(boxes):
         at.setdefault((int(np.searchsorted(ys, (y0 + y1) / 2)), int(np.searchsorted(xs, (x0 + x1) / 2))), []).append(i)
-    pairs = [(a, b) for cell in at.values() for own in [sorted(cell, key=lambda i: (line_of[i], boxes[i, 0]))]
-             for a, b in zip(own, own[1:]) if line_of[a] != line_of[b]]
+    pairs = [(a, b) for cell in at.values() for own in [sorted(cell, key=lambda i: (line_of[i], boxes[i, 0]))] for a, b in zip(own, own[1:])]
+    digit = [any(c.isdigit() for w in p for c in w.text) for p in ps]
     number = [NUMBER.match(p[-1].text.strip()) is not None and not any(c.isalpha() for w in p for c in w.text) for p in ps]
-    apart = [probs[a, b, 0] < 0.5 for a, b in pairs if number[a] and number[b]]
-    return float(np.mean(apart)) if len(apart) >= max(3, 0.3 * len(pairs)) else 0.0
+    beside, over = ([(a, b) for a, b in pairs if (line_of[a] == line_of[b]) == level] for level in (True, False))
+    crowded = False
+    for near, marked, most, least in ((beside, digit, BESIDE_APART, 3), (over, digit, OVER_APART, 2), (over, number, 0.5, 3)):
+        apart = [probs[a, b, 0] < 0.5 for a, b in near if marked[a] and marked[b]]
+        crowded |= len(apart) >= max(least, 0.3 * len(near)) and float(np.mean(apart)) > most
+    heads = 0
+    for r in range(1, len(ys)):
+        votes = [head[i] for (row, _), cell in at.items() if row == r for i in cell]
+        if votes and float(np.mean(votes)) < 0.5:
+            break
+        heads = r if votes else heads
+    return crowded, heads if heads < len(ys) - 1 else 0
 
 
 def second_look(nets: list[TableNet], lines: list[Line], across: list, down: list, body: float, xs: list[float],
@@ -550,6 +626,36 @@ def second_look(nets: list[TableNet], lines: list[Line], across: list, down: lis
     return apart, edges, *parted
 
 
+def as_read(members: list[int], boxes: np.ndarray) -> list[int]:
+    """The pieces of one cell line by line, those at the same height from left to right."""
+    rows: list[list[int]] = []
+    for i in sorted(members, key=lambda i: boxes[i, 1] + boxes[i, 3]):
+        top, bottom = (boxes[rows[-1][0], k] for k in (1, 3)) if rows else (0.0, 0.0)
+        if rows and min(bottom, boxes[i, 3]) - max(top, boxes[i, 1]) > 0.5 * min(bottom - top, boxes[i, 3] - boxes[i, 1]):
+            rows[-1].append(i)
+        else:
+            rows.append([i])
+    return [i for row in rows for i in sorted(row, key=lambda i: boxes[i, 0])]
+
+
+@torch.no_grad()
+def section_chances(net: nn.Module, lines: list[Line], across: list, down: list, body: float) -> list[tuple[str, float]]:
+    """The pieces of text of a table in reading order, each with the chance that its row titles a section."""
+    level, across, down, _, _ = straightened(lines, across, down)
+    ps, line_of = pieces(level, down, body)
+    ps, line_of = ps[:MAX_PIECES], line_of[:MAX_PIECES]
+    if len(ps) < 2:
+        return []
+    feats, boxes = piece_features(ps, line_of, body, across, down)
+    looks, ids = text_features(ps)
+    seen = np.concatenate([feats, looks, pitch_features(boxes, line_of), room_features(ps, boxes, line_of)], 1)
+    t = lambda a, dtype=torch.float32: torch.as_tensor(np.asarray(a), dtype=dtype)[None]
+    out = net(t(seen), t(line_of, torch.long), torch.ones(1, len(ps), dtype=torch.bool), t(ids, torch.long))
+    chance = torch.sigmoid(out[0, :, SECTION]).numpy()
+    order = sorted(range(len(ps)), key=lambda i: (line_of[i], boxes[i][0]))
+    return [(" ".join(w.text for w in ps[i]), float(chance[i])) for i in order]
+
+
 def structure(nets: list[TableNet], lines: list[Line], across: list, down: list, body: float, keep_all: bool = False,
               floor: float = 0.0) -> tuple[list[list[str]], dict, int, list[list[Word]], dict] | None:
     """The table among `lines`: its grid of cell texts, spans {(row, col): (rows, cols)}, header rows, the pieces it holds
@@ -568,6 +674,10 @@ def structure(nets: list[TableNet], lines: list[Line], across: list, down: list,
         return None
     sub = np.ix_(keep, keep)
     cells, place, is_head = decode(probs[sub], boxes[keep], head[keep], np.asarray(line_of)[keep])
+    tall, wide = (cell_votes(probs[sub][:, :, k], cells) for k in (1, 2))
+    spots = np.array([[*boxes[keep][g, :2].min(0), *boxes[keep][g, 2:].max(0)] for g in cells])
+    place, blank = shape_head(place, spots, is_head, across, body, tall, wide)
+    place = stub_rows(place, is_head, tall)
     n_rows, n_cols = max(p[1] for p in place), max(p[3] for p in place)
     if n_rows < 2 or n_cols < 2:
         return None
@@ -578,7 +688,7 @@ def structure(nets: list[TableNet], lines: list[Line], across: list, down: list,
             r0 = next((r for r in range(r0, r1) if (r, c0) not in taken), None)
             if r0 is None:
                 continue
-        members = sorted((keep[i] for i in g), key=lambda i: (line_of[i], boxes[i, 0]))
+        members = as_read([keep[i] for i in g], boxes)
         text = " ".join(" ".join(w.text for w in ps[i]) for i in members)
         grid[r0][c0] = f"{grid[r0][c0]} {text}".strip()
         a, b, c, d = (float(f(boxes[members, k])) for k, f in enumerate((np.min, np.min, np.max, np.max)))
@@ -589,6 +699,7 @@ def structure(nets: list[TableNet], lines: list[Line], across: list, down: list,
                 taken.add((r, c))
         if r1 - r0 > 1 or c1 - c0 > 1:
             spans[(r0, c0)] = (r1 - r0, c1 - c0)
+    spans |= {at: (high, 1) for at, high in blank.items() if at not in taken}
     heads = 0
     for r in range(n_rows):
         row = [k for k, p in enumerate(place) if p[0] == r]

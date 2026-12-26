@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import multiprocessing
 import re
 from concurrent.futures import ProcessPoolExecutor
@@ -12,7 +13,7 @@ from PIL import Image, ImageDraw, ImageOps
 from samocr import boxes as tick_boxes
 from samocr.detector import Box, LineDetector, boxes_from_maps, score_maps, text_height, tilt_from_maps
 from samocr.gutters import parted
-from samocr.models import cache_dir, fetch, model_dir
+from samocr.models import cache_dir, fetch, manifest, model_dir
 from samocr.order import reading_order
 from samocr.recognizer import Recognizer
 from samocr.words import Glyphs, letter_map
@@ -53,6 +54,10 @@ TURNED_SHORT_SURE = 0.95
 TURNED_LONG = 1.1
 TURNED_TAKEN = 0.3
 TURNED_INSIDE = 0.6
+SPECK = 0.15
+SPECK_INK = 0.02
+SPECK_LENGTH = 3
+SPECK_SURE = 0.9
 
 Point = tuple[float, float]
 
@@ -254,6 +259,32 @@ def unsure(line: Line, height: int) -> bool:
     return not (folio and any(c.isdigit() for c in line.text))
 
 
+def speck(page: np.ndarray, box: Box, height: float) -> bool:
+    """Only a grain of dirt in the box: little ink, and no stretch of it as long as a stroke."""
+    x0, y0, x1, y1 = (round(v) for v in box)
+    part = page[max(0, y0):y1, max(0, x0):x1].astype(np.float32)
+    if not part.size:
+        return False
+    ink = part < (np.percentile(part, 75) + part.min()) / 2
+    if ink.sum() > SPECK_INK * height ** 2:
+        return False
+    stroke = max(2, math.ceil(SPECK * height))
+    for side in (ink, ink.T):
+        count = np.cumsum(np.pad(side, ((0, 0), (1, 0))), 1)
+        if side.shape[1] >= stroke and (count[:, stroke:] - count[:, :-stroke] == stroke).any():
+            return False
+    return True
+
+
+def specks(page: np.ndarray, boxes: list[Box], read: list[tuple]) -> set[int]:
+    """The boxes where a grain of dirt was read as a letter or a digit."""
+    if not boxes:
+        return set()
+    height = float(np.median([box[3] - box[1] for box in boxes]))
+    return {i for i, (text, confidence, *_) in enumerate(read) if confidence < SPECK_SURE and len(text.strip()) <= SPECK_LENGTH
+            and (not text.strip() or any(c.isalnum() for c in text)) and speck(page, boxes[i], height)}
+
+
 def to_gray(image: np.ndarray | Image.Image) -> np.ndarray:
     if isinstance(image, Image.Image):
         image = np.asarray(ImageOps.exif_transpose(image).convert("L"))
@@ -337,6 +368,7 @@ def icons(text: str) -> str | None:
 
 QUALITIES = ("light", "standard", "large")
 RECOGNIZERS = {"light": "recognizer_light.pt", "standard": "recognizer.pt", "large": "recognizer_large.pt"}
+SECOND_LOOKS = {"standard": "recognizer_tall.pt", "large": "recognizer_large_tall.pt"}
 
 
 class OCR:
@@ -361,7 +393,10 @@ class OCR:
             recognizer = fetch(name)
         if not recognizer.exists():
             raise FileNotFoundError(f"quality='{quality}' needs {name} in {root}")
-        self.recognizer = Recognizer(recognizer, root / "char_counts.npz", root / "words.npz", device)
+        second = root / SECOND_LOOKS.get(quality, "-")
+        if not second.exists() and root == cache_dir() and second.name in manifest():
+            second = fetch(second.name)
+        self.recognizer = Recognizer(recognizer, root / "char_counts.npz", root / "words.npz", device, second=second if second.is_file() else None)
         edges = root / "edges.pt"
         if edge_check and not edges.exists() and root == cache_dir():
             edges = fetch("edges.pt")
@@ -469,6 +504,7 @@ class OCR:
             return []
         read = self.recognizer.read(crops) if crops else []
         drop, trim = self.decoration(crops, boxes, read, page.shape[0]) if crops else (set(), {})
+        drop |= specks(page, boxes, read)
         texts = [trim.get(i, text) for i, (text, *_) in enumerate(read)]
         if drop:
             keep = [i for i in range(len(crops)) if i not in drop]

@@ -1,8 +1,9 @@
 """Tables drawn with ruled lines: their grid, merged cells and the words in each cell."""
 from __future__ import annotations
 
+import re
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -20,6 +21,7 @@ FULL_LINES = 0.7
 OPEN_ROWS = 2
 ONE_COLUMN_ROWS = 3
 OPEN_SIDES = 1.5
+SIDE_LINES = 0.2
 OPEN_ENDS = 1.0
 PALE = 8
 PALE_NOISE = 5.0
@@ -27,11 +29,19 @@ PALE_RUN = 1.0
 PALE_SIDE = 4.0
 PALE_THICK = 0.25
 PALE_EVEN = 0.9
+PALE_CLEAR = 20
+PALE_OPEN = 0.3
 SHADE = 5
 SHADE_NOISE = 4.0
 SHADE_SEEN = 0.4
 FAINT_COVER = 0.4
 SHADE_SIDE = 2.5
+BANDS = 1.2
+MEND = 0.3
+MEND_OFF = 3.0
+MEND_OVER = 1.0
+BAND_EVEN = 25
+BAND_ROWS = 0.2
 
 
 @dataclass
@@ -85,6 +95,20 @@ def strokes(mask: np.ndarray, length: int, thick: float, gap: int = 3) -> list[t
     return [(g[0] / g[1], g[2], g[3]) for g in groups if g[4] - g[5] + 1 <= thick]
 
 
+def mended(lines: list[tuple[float, float, float]], gap: float) -> list[tuple[float, float, float]]:
+    """Ruled lines with the pieces of a broken one joined: on the same row, no more than `gap` between them."""
+    out: list[list[float]] = []
+    for at, start, end in sorted(lines, key=lambda s: s[1]):
+        near = [o for o in out if abs(o[0] - at) <= MEND_OFF and -MEND_OVER * gap <= start - o[2] <= gap]
+        if near:
+            o = min(near, key=lambda o: abs(o[0] - at))
+            o[0] = (o[0] * (o[2] - o[1]) + at * (end - start)) / (o[2] - o[1] + end - start)
+            o[2] = max(o[2], end)
+        else:
+            out.append([at, start, end])
+    return [(at, start, end) for at, start, end in out]
+
+
 def merged_positions(values: list[float], tol: float) -> list[float]:
     out: list[list[float]] = []
     for v in sorted(values):
@@ -125,44 +149,67 @@ def rules(gray: np.ndarray, body: float) -> tuple[list[tuple[float, float, float
     wide[:-1] |= ink[1:]
     tall[:, 1:] |= ink[:, :-1]
     tall[:, :-1] |= ink[:, 1:]
-    across = strokes(wide, max(12, int(SIDE * body)), thick)
-    down = strokes(np.ascontiguousarray(tall.T), max(12, int(UPRIGHT * body)), thick)
-    return across, down
+    across = mended(strokes(wide, max(12, int(SIDE * body)), thick), MEND * body)
+    down = mended(strokes(np.ascontiguousarray(tall.T), max(12, int(UPRIGHT * body)), thick), MEND * body)
+    return across, [line for line in down if not between_letters(gray, line, int(2 * thick))]
+
+
+def between_letters(gray: np.ndarray, line: tuple[float, float, float], reach: int) -> bool:
+    """A line down that is the strip between two light letters on a dark band: at its ends the band runs on to both sides."""
+    x, y0, y1 = (int(round(v)) for v in line)
+    beside = gray[y0:y1, max(0, x - reach):x + reach + 1].astype(np.int16)
+    even = np.abs(beside - np.median(gray[y0:y1, x])) < BAND_EVEN
+    return float((even.mean(1) >= 0.9).mean()) > BAND_ROWS
 
 
 def faint(gray: np.ndarray, body: float, drawn: tuple[list, list]) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
     """Pale lines and the edges of shaded cells, across and down: what a table may show in place of drawn lines."""
     across, down = shades(gray, body)
-    return across + pale(gray, body, drawn[0], PALE_SIDE), down + pale(gray.T, body, drawn[1], UPRIGHT)
+    return across + pale(gray, body, drawn[0], PALE_SIDE), down + pale(np.ascontiguousarray(gray.T), body, drawn[1], UPRIGHT)
 
 
 def averaged(a: np.ndarray, size: int) -> np.ndarray:
-    """The mean over a centred run of `size` pixels along each row."""
+    """The mean of a uint8 picture over a centred run of `size` pixels along each row."""
     padded = np.pad(a, ((0, 0), (size // 2 + 1, size - 1 - size // 2)), mode="edge")
-    total = np.cumsum(padded, axis=1, dtype=np.float64)
-    return ((total[:, size:] - total[:, :-size]) / size).astype(np.float32)
+    total = np.cumsum(padded, axis=1, dtype=np.int32)
+    return (total[:, size:] - total[:, :-size]).astype(np.float32) / size
 
 
 def pale(gray: np.ndarray, body: float, found: list[tuple[float, float, float]], side: float) -> list[tuple[float, float, float]]:
     """Lines across too faint for `rules`: rows that are, all along, a little darker than the paper on both sides of them."""
-    g = gray.astype(np.float32)
-    level = averaged(g, max(9, int(PALE_RUN * body)))
+    level = averaged(gray, max(9, int(PALE_RUN * body)))
     step = max(4, int(round(0.2 * body)))
-    beside = np.full(g.shape, -1.0, np.float32)
+    beside = np.full(gray.shape, -1.0, np.float32)
     beside[step:-step] = np.minimum(level[:-2 * step], level[2 * step:])
     contrast = beside - level
-    noise = 1.48 * float(np.median(np.abs(level[step:] - level[:-step])[::3, ::3]))
+    noise = 1.48 * float(np.median(np.abs(level[step:][::3, ::3] - level[:-step][::3, ::3])))
     mask = contrast > max(PALE, PALE_NOISE * noise)
     mask[1:-1] |= mask[:-2] & mask[2:]
-    fine, out = averaged(g, 5), []
-    for y, x0, x1 in strokes(np.ascontiguousarray(mask), max(20, int(side * body)), max(6.0, PALE_THICK * body)):
-        if any(abs(y - at) <= 0.3 * body and min(x1, e) - max(x0, s) > 0.8 * (x1 - x0) for at, s, e in found):
+    out = []
+    for y, x0, x1 in strokes(mask, max(20, int(side * body)), max(6.0, PALE_THICK * body)):
+        if any(abs(y - at) <= 0.3 * body and s <= x0 + 0.5 * body and e >= x1 - 0.5 * body for at, s, e in found):
             continue
-        r = int(round(y))
-        depth = float(contrast[r, x0:x1].mean())
-        dark = beside[r, x0:x1] - fine[max(0, r - 1):r + 2, x0:x1].min(axis=0)
-        if float((dark > 0.5 * depth).mean()) >= PALE_EVEN:
-            out.append((y, x0, x1))
+        r = max(range(max(0, int(y) - 1), min(len(gray), int(y) + 3)), key=lambda r: contrast[r, x0:x1].mean())
+        around, line = beside[r, x0:x1], averaged(gray[max(0, r - 1):r + 2], 5)[:, x0:x1].min(axis=0)
+        clear = around >= np.percentile(around, 75) - PALE_CLEAR
+        least = 0.5 * float(contrast[r, x0:x1][clear].mean())
+        if clear.mean() >= PALE_OPEN and float((around - line > least)[clear].mean()) >= PALE_EVEN:
+            seen = np.maximum(level[r - step, x0:x1], level[r + step, x0:x1]) - line > least
+            out += [(y, x0 + a, x0 + b) for a, b in solid(seen, max(5, int(0.5 * body))) if b - a >= side * body]
+    return out
+
+
+def solid(dark: np.ndarray, size: int) -> list[tuple[int, int]]:
+    """The stretches of a line at which it is really dark: mostly dark pixels in every `size` of them."""
+    total = np.concatenate([[0], np.cumsum(dark)])
+    starts = np.flatnonzero(total[size:] - total[:-size] >= 0.8 * size)
+    held = np.zeros(len(dark) + 1, np.int32)
+    held[starts] += 1
+    held[starts + size] -= 1
+    out = []
+    for _, a, b in runs(np.cumsum(held)[None, :-1] > 0, 1):
+        marks = a + np.flatnonzero(dark[a:b])
+        out.append((int(marks[0]), int(marks[-1]) + 1))
     return out
 
 
@@ -179,7 +226,8 @@ def shades(gray: np.ndarray, body: float) -> tuple[list[tuple[float, float, floa
     b = max(4, int(round(0.2 * body)))
     h, w = gray.shape[0] // b, gray.shape[1] // b
     blocks = gray[:h * b, :w * b].reshape(h, b, w, b).swapaxes(1, 2).reshape(h, w, b * b)
-    light, dark = (np.partition(blocks, at, axis=2)[:, :, at].astype(np.uint8) for at in (3 * b * b // 4, b * b // 4))
+    quarters = [3 * b * b // 4, b * b // 4]
+    light, dark = np.moveaxis(np.partition(blocks, quarters, axis=2)[:, :, quarters], 2, 0)
     light, dark = background(light, 5).astype(np.int16), 255 - background(255 - dark, 5).astype(np.int16)
     out: tuple[list, list] = ([], [])
     for edges, plain, inked, side in ((out[0], light, dark, SHADE_SIDE), (out[1], light.T, dark.T, UPRIGHT)):
@@ -206,7 +254,13 @@ def grids(gray: np.ndarray, body: float, boxes: list[Box] | None = None, drawn: 
     firm = meeting(*drawn, set(), gray.shape, body, boxes or [])
     more = faint(gray, body, drawn)
     soft = set(more[0]) | set(more[1])
-    return (meeting(drawn[0] + more[0], drawn[1] + more[1], soft, gray.shape, body, boxes or []) if soft else []) + firm
+    firm = [replace(g, across=g.across + more[0], down=g.down + more[1]) for g in firm]
+    wide = meeting(drawn[0] + more[0], drawn[1] + more[1], soft, gray.shape, body, boxes or []) if soft else []
+    return [g for g in wide if not any(same_edges(g, f, body) for f in firm)] + firm
+
+
+def same_edges(a: Grid, b: Grid, near: float) -> bool:
+    return all(len(p) == len(q) and all(abs(v - w) <= near for v, w in zip(p, q)) for p, q in ((a.xs, b.xs), (a.ys, b.ys)))
 
 
 def meeting(across: list[tuple[float, float, float]], down: list[tuple[float, float, float]], soft: set[tuple[float, float, float]],
@@ -269,11 +323,26 @@ def with_ends(ys: list[float], down: list[tuple[float, float, float]], body: flo
     return ([float(np.median(above))] if len(above) >= least else []) + ys + ([float(np.median(below))] if len(below) >= least else [])
 
 
+def with_bands(grid: Grid, lines: list[Line], body: float) -> Grid:
+    """The grid with a row for the text in its frame above its first row edge or below its last, such as a title on a dark band."""
+    ys, (_, top, _, bottom) = list(grid.ys), grid.box
+    within = [(line.box[1] + line.box[3]) / 2 for line in lines if inside(line, grid.box)]
+    edges = []
+    if BANDS and ys[0] - top >= BANDS * body and any(y < ys[0] for y in within):
+        edges.append(ys[0])
+        ys = [top] + ys
+    if BANDS and bottom - ys[-1] >= BANDS * body and any(y > ys[-1] for y in within):
+        edges.append(ys[-1])
+        ys = ys + [bottom]
+    return replace(grid, ys=ys, across=grid.across + [(y, grid.xs[0], grid.xs[-1]) for y in edges]) if edges else grid
+
+
 def with_sides(xs: list[float], across: list[tuple[float, float, float]], body: float) -> list[float]:
-    """The column edges, and the ends of the lines across where these reach past the outermost lines down: a table open at its sides."""
+    """The column edges, and the ends that several of the lines across reach past the outermost lines down: a table open at its sides."""
     most = max(x1 - x0 for _, x0, x1 in across)
     long = [(x0, x1) for _, x0, x1 in across if x1 - x0 > 0.5 * most]
-    left, right = (float(np.median(ends)) for ends in zip(*long))
+    few = min(len(long) - 1, max(1, round(SIDE_LINES * len(long)) - 1))
+    left, right = sorted(x0 for x0, _ in long)[few], sorted((x1 for _, x1 in long), reverse=True)[few]
     return ([left] if left < xs[0] - OPEN_SIDES * body else []) + xs + ([right] if right > xs[-1] + OPEN_SIDES * body else [])
 
 
@@ -322,11 +391,21 @@ def covered(segments: list[tuple[float, float, float]], at: float, lo: float, hi
     return total / max(1e-6, hi - lo)
 
 
-def cells(grid: Grid, lines: list[Line], body: float) -> tuple[list[list[str]], dict[tuple[int, int], tuple[int, int]]] | None:
-    """The grid's cells as text, merged where no line separates two cells; spans hold (rows, columns) for merged cells."""
-    extra = implied(grid, lines, body)
-    if extra:
-        grid = Grid(grid.box, sorted(grid.ys + list(extra)), grid.xs, grid.across, grid.down)
+def figures(grid: Grid, lines: list[Line]) -> set[tuple[int, int]]:
+    """Cells that hold figures only, set in the middle of their row."""
+    held: dict[tuple[int, int], list[tuple[str, float]]] = {}
+    for line in lines:
+        for w in line.words or [line]:
+            x, y = (w.box[0] + w.box[2]) / 2, (w.box[1] + w.box[3]) / 2
+            r, c = bisect_right(grid.ys, y) - 1, bisect_right(grid.xs, x) - 1
+            if 0 <= r < len(grid.ys) - 1 and 0 <= c < len(grid.xs) - 1 and w.text.strip():
+                held.setdefault((r, c), []).append((w.text, (y - grid.ys[r]) / (grid.ys[r + 1] - grid.ys[r])))
+    return {at for at, words in held.items() if re.search(r"\d", "".join(t for t, _ in words)) and all(not re.search(r"[^\W\d]", t) and 0.25 < y < 0.75 for t, y in words)}
+
+
+def owners(grid: Grid, extra: set[float], alone: set[tuple[int, int]], body: float) -> tuple[list[int], bool]:
+    """Which cell each place of the grid belongs to, no drawn line parting the places of one cell, and whether some of the joined
+    places make no rectangle (they stay apart)."""
     rows, cols, tol = len(grid.ys) - 1, len(grid.xs) - 1, max(3.0, 0.5 * body)
     parent = list(range(rows * cols))
 
@@ -341,23 +420,42 @@ def cells(grid: Grid, lines: list[Line], body: float) -> tuple[list[list[str]], 
             if c + 1 < cols and covered(grid.down, grid.xs[c + 1], grid.ys[r], grid.ys[r + 1], tol) < COVER:
                 parent[find(r * cols + c)] = find(r * cols + c + 1)
             if r + 1 < rows and grid.ys[r + 1] not in extra and covered(grid.across, grid.ys[r + 1], grid.xs[c], grid.xs[c + 1], tol) < COVER:
-                parent[find(r * cols + c)] = find((r + 1) * cols + c)
+                if not {(r, c), (r + 1, c)} <= alone:
+                    parent[find(r * cols + c)] = find((r + 1) * cols + c)
     members: dict[int, list[int]] = {}
     for i in range(rows * cols):
         members.setdefault(find(i), []).append(i)
-    owner = list(range(rows * cols))
+    owner, odd = list(range(rows * cols)), False
     for group in members.values():
         rs, cs = [i // cols for i in group], [i % cols for i in group]
         if len(group) == (max(rs) - min(rs) + 1) * (max(cs) - min(cs) + 1):
             for i in group:
                 owner[i] = min(rs) * cols + min(cs)
+        else:
+            odd = True
+    return owner, odd
+
+
+def odd_shaped(grid: Grid, lines: list[Line], body: float) -> bool:
+    """Whether missing lines leave a cell of the grid that is no rectangle."""
+    return owners(grid, implied(grid, lines, body), figures(grid, lines), body)[1]
+
+
+def cells(grid: Grid, lines: list[Line], body: float) -> tuple[list[list[str]], dict[tuple[int, int], tuple[int, int]]] | None:
+    """The grid's cells as text, merged where no line separates two cells; spans hold (rows, columns) for merged cells."""
+    extra = implied(grid, lines, body)
+    if extra:
+        grid = Grid(grid.box, sorted(grid.ys + list(extra)), grid.xs, grid.across, grid.down)
+    rows, cols = len(grid.ys) - 1, len(grid.xs) - 1
+    owner, _ = owners(grid, extra, figures(grid, lines), body)
     words: dict[int, list[tuple[int, float, str]]] = {}
+    rowed = len({line.row for line in lines}) > 1
     for line in lines:
         for w in line.words or [line]:
             cx, cy = (w.box[0] + w.box[2]) / 2, (w.box[1] + w.box[3]) / 2
             r, c = bisect_right(grid.ys, cy) - 1, bisect_right(grid.xs, cx) - 1
             if 0 <= r < rows and 0 <= c < cols and w.text.strip():
-                words.setdefault(owner[r * cols + c], []).append((round(cy / (0.7 * body)), w.box[0], w.text))
+                words.setdefault(owner[r * cols + c], []).append((line.row if rowed else round(cy / (0.7 * body)), w.box[0], w.text))
     if len(words) < 2 or sum(any(owner[r * cols + c] in words for c in range(cols)) for r in range(rows)) < 0.5 * rows:
         return None
     grid_text = [["" for _ in range(cols)] for _ in range(rows)]

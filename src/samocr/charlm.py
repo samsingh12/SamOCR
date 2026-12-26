@@ -13,6 +13,7 @@ CHAR_BONUS = 1.0
 BEAM_WIDTH = 8
 PRIOR = 6.0
 NEG_INF = -math.inf
+COUNT_STEPS = 14
 
 
 def fnv_hash(s: str) -> int:
@@ -32,10 +33,12 @@ class CharNgram:
         self.count = lru_cache(1_000_000)(self._count)
 
     def _count(self, s: str) -> int:
-        h = fnv_hash(s)
         hashes, counts = self.tables[len(s)]
-        i = int(np.searchsorted(hashes, np.uint64(h)))
-        return int(counts[i]) if i < len(hashes) and int(hashes[i]) == h else 0
+        h = hashes.dtype.type(fnv_hash(s) & np.iinfo(hashes.dtype).max)
+        i = int(np.searchsorted(hashes, h))
+        if i == len(hashes) or hashes[i] != h:
+            return 0
+        return round(math.exp(counts[i] / COUNT_STEPS)) if counts.dtype == np.uint8 else int(counts[i])
 
     def _log_prob(self, context: str, char: str) -> float:
         p = (self.count(char) + 0.5) / (self.total + 5000)

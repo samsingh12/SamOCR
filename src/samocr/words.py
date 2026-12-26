@@ -79,7 +79,13 @@ def extents(glyphs: Glyphs, groups: list[list[int]], step: float) -> list[tuple[
             j = int(np.argmin(gap))
             if gap[j] <= REACH * step:
                 take(j, s, e)
-    return [(a, b) if a < b else (max(0.0, lo[j] - step / 2), hi[j] + step / 2) for j, (a, b) in enumerate(got)]
+    out = [(a, b) if a < b else (max(0.0, lo[j] - step / 2), hi[j] + step / 2) for j, (a, b) in enumerate(got)]
+    for j in range(len(out) - 1):
+        (a, b), (c, d) = out[j], out[j + 1]
+        if b > c:
+            cut = (hi[j] + lo[j + 1]) / 2
+            out[j], out[j + 1] = (c if c <= lo[j] else a, cut), (cut, b if b >= hi[j + 1] else d)
+    return out
 
 
 def spans(glyphs: Glyphs, text: str) -> list[tuple[int, int, float | None, float | None, float | None]]:

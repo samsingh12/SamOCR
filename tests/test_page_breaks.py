@@ -51,6 +51,21 @@ def test_other_tables_stay_apart():
     assert len(pages[0][0].cells) == 3
 
 
+def test_a_table_goes_on_in_the_next_column_of_the_page():
+    first = table([["Show", "Year", "Played"], ["Opening", "1984", "3"], ["Encore", "1985", "9"]], 900, 1500, columns=[(900, 1100), (1140, 1200), (1240, 1500)], header=1)
+    rest = lambda *columns, header=0: table([["River", "2016", "8"], ["Total", "", "20"]], 100, 200, columns=list(columns), header=header)
+    left = [(100, 290), (342, 400), (445, 690)]
+    assert longer(first, first, rest(*left))[-1].cells[3:] == [["River", "2016", "8"], ["Total", "", "20"]]
+    assert longer(first, first, rest(*left, header=1)) is None
+    assert longer(first, first, rest((100, 190), (342, 500), (545, 690))) is None
+
+
+def test_a_row_of_figures_on_top_of_the_next_page_is_no_new_heading():
+    first = table([["Player", "Role", "Games"], ["Overton", "DF", "33"], ["Moore", "DF", "41"]], 900, 1500, header=1)
+    assert len(longer(first, first, table([["Price", "FW", "48"], ["Young", "DF", "3"]], 100, 200, header=1))[-1].cells) == 5
+    assert longer(first, first, table([["Season", "Club", "2009"], ["Young", "DF", "3"]], 100, 200, header=1)) is None
+
+
 def test_a_heading_row_repeated_on_the_next_page_starts_a_table():
     joined = table([["Form 3", "", ""], ["Rating", "", "Score"], ["Good", "", "8"], ["Category", "Work", "Points"], ["Books", "Two", "4"]], 100, 1500,
                    spans={(0, 0): (1, 3), (1, 0): (1, 2), (2, 0): (1, 2)})

@@ -193,8 +193,9 @@ def test_the_edge_reader_is_fetched_only_into_the_download_folder(model_folder, 
     monkeypatch.setattr(P, "cache_dir", lambda: model_folder / "elsewhere")
     assert OCR(model_folder).edges is None and fetched == []
     monkeypatch.setattr(P, "cache_dir", lambda: model_folder)
-    assert OCR(model_folder, edge_check=False).edges is None and fetched == []
-    assert OCR(model_folder).edges is not None and fetched == ["edges.pt"]
+    second = P.SECOND_LOOKS["standard"]
+    assert OCR(model_folder, edge_check=False).edges is None and fetched == [second]
+    assert OCR(model_folder).edges is not None and fetched == [second, "edges.pt"]
 
 
 def test_icon_buttons_read_as_numbers_in_front_of_their_words():
@@ -221,8 +222,9 @@ def test_light_and_large_recognizers_are_read_from_their_own_files_and_fetched_o
     assert fetched == []
     monkeypatch.setattr(P, "cache_dir", lambda: model_folder)
     ocr = OCR(model_folder, edge_check=False, quality=quality)
-    assert fetched == [P.RECOGNIZERS[quality]] and ocr.options["quality"] == quality
-    assert OCR(model_folder, edge_check=False).options["quality"] == "standard" and fetched == [P.RECOGNIZERS[quality]]
+    own = [P.RECOGNIZERS[quality]] + [P.SECOND_LOOKS[q] for q in [quality] if q in P.SECOND_LOOKS]
+    assert fetched == own and ocr.options["quality"] == quality
+    assert OCR(model_folder, edge_check=False).options["quality"] == "standard" and fetched == own + [P.SECOND_LOOKS["standard"]]
 
 
 def test_the_large_recognizer_is_copied_from_an_older_set_that_had_it_as_recognizer_pt(tmp_path, monkeypatch):
@@ -297,3 +299,17 @@ def test_an_s_before_an_amount_is_a_dollar_sign():
     lines = [piece("Sales", 0, 0), piece("S", 300, 0), piece("1,250", 340, 0), piece("$", 300, 40), piece("90", 340, 40), piece("S", 300, 80), piece("77", 340, 80),
              piece("S 4", 600, 0), piece("S1,300", 700, 0), piece("S", 900, 120)]
     assert [line.text for line in P.dollar_signs(lines)] == ["Sales", "$", "1,250", "$", "90", "$", "77", "S 4", "$1,300", "S"]
+
+
+def test_a_grain_of_dirt_is_not_a_digit():
+    from samocr.pipeline import specks
+
+    page = np.full((400, 400), 235, np.uint8)
+    page[50:53, 50:52] = 90
+    page[120:122, 60:70] = 90
+    page[190:210, 64:68] = 90
+    page[260:264, 60:63] = 90
+    boxes = [(40, 40, 62, 62), (55, 110, 75, 132), (55, 190, 75, 210), (55, 250, 75, 272), (100, 40, 300, 62)]
+    read = [("2", 0.5), ("-", 0.6), ("1", 0.6), (".", 0.5), ("A line of its own", 0.99)]
+    assert specks(page, boxes, read) == {0}
+    assert specks(page, boxes, [("2", 0.95), *read[1:]]) == set()

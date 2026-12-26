@@ -15,7 +15,7 @@ from xml.sax.saxutils import escape, quoteattr
 import numpy as np
 from PIL import Image
 
-from samocr.html import BULLET_SIGNS, Block, Page, arrange, grouped, header_rows, page_html, read_pages
+from samocr.html import BULLET_SIGNS, Block, Page, arrange, grouped, header_rows, page_html, page_words, read_pages
 from samocr.page_breaks import mended
 from samocr.pipeline import OCR
 
@@ -90,7 +90,7 @@ def markdown(pages: list[Page], title: str) -> str:
         for item in grouped(p.blocks):
             if isinstance(item, tuple):
                 kind, items = item
-                out.append("\n".join(list_line(kind, t) for t in items))
+                out.append("\n".join(list_line(kind, t).replace("\n", "  \n   ") for t in items))
             elif item.kind in ("title", "h"):
                 out.append("#" * max(1, item.tag) + " " + item.text)
             elif item.kind == "table":
@@ -101,7 +101,7 @@ def markdown(pages: list[Page], title: str) -> str:
                 caption = [f"*{item.caption}*"] if item.caption else []
                 out.append("\n\n".join(caption + [image] if item.above else [image] + caption))
             else:
-                out.append(md_text(pieces_text(item).replace("\t", " ")))
+                out.append(md_text(pieces_text(item).replace("\t", " ")).replace("\n", "  \n"))
     return "\n\n".join(s for s in out if s) + "\n"
 
 
@@ -183,7 +183,8 @@ def heading_styles() -> str:
 
 def para(text: str, style: str | None = None) -> str:
     pr = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
-    runs = "<w:r><w:tab/></w:r>".join(f'<w:r><w:t xml:space="preserve">{x(part)}</w:t></w:r>' for part in text.split("\t"))
+    lines = ["<w:r><w:tab/></w:r>".join(f'<w:r><w:t xml:space="preserve">{x(part)}</w:t></w:r>' for part in line.split("\t")) for line in text.split("\n")]
+    runs = "<w:r><w:br/></w:r>".join(lines)
     return f"<w:p>{pr}{runs}</w:p>"
 
 
@@ -581,15 +582,16 @@ WRITERS = {"pdf": pdf, "docx": docx, "xlsx": xlsx}
 
 
 def convert(ocr: OCR, path: str | Path, to: tuple[str, ...] | list[str] = ("html",), dpi: float | None = None,
-            pages: list[int] | None = None, cores: int | None = None, lang: str = "en", roles=None) -> dict[str, str | bytes]:
+            pages: list[int] | None = None, cores: int | None = None, lang: str | None = None, roles=None) -> dict[str, str | bytes]:
     """Read an image file or PDF once and write it in each format of `to` (see FORMATS)."""
     unknown = [f for f in to if f not in FORMATS]
     if unknown:
         raise ValueError(f"unknown format: {', '.join(unknown)} (choose from {', '.join(FORMATS)})")
     read = read_pages(ocr, path, dpi, pages, cores, roles, keep=pdf_picture if "pdf" in to else None)
     title = arrange([(p.number, p.blocks) for p in read], Path(path).stem)
-    lexicon = getattr(ocr.recognizer, "lexicon", None)
-    whole, on = mended([p.blocks for p in read], lexicon.freq if lexicon is not None else None)
+    language, words = page_words(ocr, [line for p in read for line in p.lines])
+    lang = lang or language
+    whole, on = mended([p.blocks for p in read], words)
     flowing = [replace(p, blocks=blocks, runs_on=k in on) for k, (p, blocks) in enumerate(zip(read, whole))]
     out: dict[str, str | bytes] = {}
     for kind in to:

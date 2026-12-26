@@ -22,6 +22,13 @@ def test_a_letter_read_late_does_not_pull_its_word_into_the_next():
     assert [s[2:4] for s in spans(late, "ab cd")] == [(10.0, 52.0), (90.0, 132.0)]
 
 
+def test_a_sign_whose_ink_touches_the_next_word_stays_before_it():
+    ink = np.zeros(80, bool)
+    ink[5:66] = True
+    sign, number = spans(Glyphs("$ (43", np.array([10.0, 20, 30, 45, 60]), np.full(5, 0.9), ink), "$ (43")
+    assert sign[2:4] == (5.0, 20.0) and number[2:4] == (20.0, 66.0)
+
+
 def test_a_tick_sign_added_after_reading_has_no_place_of_its_own():
     out = spans(glyphs(), "\u2610 ab cd")
     assert out[0] == (0, 1, None, None, None)

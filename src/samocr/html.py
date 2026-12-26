@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 
 from samocr.detector import Box, components
 from samocr.flow import frames, page_order
-from samocr.grid import Grid, cells as grid_cells, filled as grid_filled, grids, inside as grid_inside, rules
+from samocr.grid import Grid, cells as grid_cells, filled as grid_filled, grids, inside as grid_inside, odd_shaped, rules, with_bands
 from samocr.line_net import REACH, load as load_lines, tell
 from samocr.models import cache_dir, fetch, manifest, model_dir
 from samocr.order import reading_order
@@ -26,7 +26,7 @@ from samocr.pipeline import OCR, PAGE_LENGTH, PDF_DPI, Line, corners, image_dpi,
 from samocr.roles import NAMES, Roles, own_tables, share, shares
 from samocr.table_marks import only_dots, regions, with_dashes
 from samocr.table_heads import head_count, join_heads, reach_down
-from samocr.table_net import crowded, load as load_tables, second_look, structure, table_lines, tables_among
+from samocr.table_net import grid_look, load as load_tables, second_look, section_chances, structure, table_lines, tables_among
 
 BULLETED = re.compile(r"[•▪◦●○■►▸‣⁃∙]\s*\w")
 BULLET = re.compile(r"^(?:[•·▪◦●○■►▸‣⁃∙*–—-]|\(?\d{1,3}[.)]|\(?[a-zA-Z][.)]|\(?(?:i{1,3}|iv|vi{0,3}|ix|x)[.)])\s+\S")
@@ -43,13 +43,23 @@ DASHES = {"-", "–", "—", "―", "--"}
 SIGNS = {"$", "€", "£", "¥", "%"}
 NO_DOLLAR = re.compile(r"(?:([58])|[Ss§])[.,]? (?=\(?\d[\d,]*(?:\.\d+)?\)?%?$|[-–—]$)")
 SURELY_DOLLAR = re.compile(r"5[.,]? (?=\d{1,3}(?:,\d{3})+(?:\.\d+)?$|\d+\.\d+$)")
+MOVE_DOLLARS = True
+TRAILING_DOLLAR = re.compile(r"(.*\d.*?)\s+\$")
+AMOUNT_START = re.compile(r"[\d(.\-–—]")
 CLAUSE_NUMBER = re.compile(r"\d{1,2}(\.\d{1,2})+\.?|(\d{1,2}|[a-z]|[ivx]{1,4})[.)]|\((\d{1,2}|[a-z]|[ivx]{1,4})\)|[•▪●○◦–-]")
 NUMBER_ONLY = re.compile(r"(?:\d{1,2}(?:\.\d{1,2}){0,4}\.?|[A-Z]\.|[IVX]{1,5}\.)")
+MARKER = re.compile(r"^\(?(\d{1,2}|[a-zA-Z]|[ivx]{2,4}|[IVX]{2,4})([.)])\s+\S")
+ROMANS = ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii")
+SEQUENCE_REACH = 15
+NAMES_FROM = 3
+GOES_ON = re.compile(r"(?:-|\b(?:an?|the|of|and|or|in|on|to|for|with|by|at|from|as|is|was|de|la|le|les|des|du|et|und|der|die|das|von|zu|mit|y|el|los|las|del|en))\s*$")
 HEAD_NUMBER = re.compile(r"(?:\d{1,2}(?:\.\d{1,2}){0,4}|[A-Z]|[IVX]{1,5})[.:)]?")
 FOLIO = re.compile(r"^(?i:page\s*)?(?:\d{1,4}|[ivxlc]{1,7}|[IVXLC]{1,7})(?:\s*(?i:of|/)\s*\d{1,4})?$")
 
 JOIN = 0.7
 SAME_SIZE = 1.3
+STRETCH = (2.6, 1.0)
+GROUND = (30, 0.004)
 HEADING = 1.2
 BOLD = 1.3
 LOOK = 1.35
@@ -67,8 +77,11 @@ PICTURE_TEXT = 0.3
 CHART_AREA = 0.03
 LABEL_REACH = 2.5
 TABLE_NET_MEMBER = 0.5
+SECTION_ROW = 0.95
 TABLE_NET_EMPTY = 0.1
 TABLES_FILE = "tables.pt"
+GRID_UNSURE = 0.3
+GRID_UNSURE_ROWS = 2
 GRID_PICTURE = 0.5
 GRID_FILLED = 0.5
 TABLE_ROWS = 3
@@ -84,9 +97,14 @@ APART_TRUST = 0.5
 APART_OTHER = 0.7
 APART_LEAST = 0.3
 GRID_PART = 0.7
-GRID_CROWDED = 0.5
+CROWN_GAP = 0.8
+LABELLED = 0.8
+LABEL_LENGTH = 60
 FAINT_OUTSIDE = 0.05
 FAINT_APART = 0.1
+FAINT_PIECES = 0.2  # where the firm lines alone draw only parts of the grid
+FIRM_WHOLE = 0.8
+WORD_SPACE = 0.5
 NUMBERED_SURE = 0.85
 LEFT_PICTURE = 0.3
 COLUMN_COVER = 0.25
@@ -136,6 +154,7 @@ section.page{border-bottom:1px solid #ccc;margin-bottom:2rem;padding-bottom:1rem
 .running{color:#666;font-size:.85em}
 table{border-collapse:collapse;margin:1rem 0}
 th,td{border:1px solid #bbb;padding:.2rem .5rem;text-align:left;vertical-align:top}
+tbody th{font-weight:inherit}
 figure{margin:1rem 0}
 figure img{max-width:100%;height:auto}
 ul.marks,ol.marks{list-style:none;padding-left:1.5rem}
@@ -149,7 +168,7 @@ class Block:
     box: Box = (0.0, 0.0, 0.0, 0.0)
     text: str = ""
     cells: list[list[str]] = field(default_factory=list)
-    header: bool = False
+    header: int = 0
     picture: str = ""
     caption: str = ""
     above: bool = False
@@ -161,6 +180,7 @@ class Block:
     spans: dict = field(default_factory=dict)
     columns: list = field(default_factory=list)
     note: bool = False
+    marks: list = field(default_factory=list)
 
 
 class Known:
@@ -204,10 +224,55 @@ class Known:
 
 
 def header_rows(b: Block) -> int:
-    """Rows of a table's header: the first row, and those its taller merged cells reach down to."""
-    if not b.header:
-        return 0
-    return max([1] + [h for (r, _), (h, _) in b.spans.items() if r == 0])
+    """Rows of a table's header, with those its taller merged cells reach down to."""
+    return max([int(b.header)] + [r + h for (r, _), (h, _) in b.spans.items() if r < b.header])
+
+
+def letters(text: str) -> str:
+    return re.sub(r"\W+", "", text.lower())
+
+
+def single_rows(b: Block) -> list[tuple[int, str]]:
+    """The rows below a table's header that hold a single cell of text with words in it, each with that text's letters."""
+    out = []
+    for r in range(header_rows(b), len(b.cells)):
+        filled = [text for text in b.cells[r] if text.strip()]
+        if len(b.cells[r]) > 1 and len(filled) == 1 and re.search(r"[^\W\d_]", filled[0]):
+            out.append((r, letters(filled[0])))
+    return out
+
+
+def section_marks(net, b: Block, drawn: tuple[list, list], body: float) -> list[tuple[str, float]]:
+    """For each row of a table that may title a section, top to bottom: its letters and the section network's chance."""
+    rows = single_rows(b)
+    if not rows:
+        return []
+    found = [(key, chance) for key, chance in ((letters(text), chance) for text, chance in section_chances(net, b.lines, *drawn, body)) if key]
+    out, at = [], 0
+    for _, key in rows:
+        for i in range(at, len(found)):
+            got, j = "", i
+            while j < len(found) and len(got) < len(key) and key.startswith(got + found[j][0]):
+                got, j = got + found[j][0], j + 1
+            if got == key:
+                out.append((key, float(np.mean([chance for _, chance in found[i:j]]))))
+                at = j
+                break
+    return out
+
+
+def section_rows(b: Block, least: float = SECTION_ROW) -> dict[int, float]:
+    """The rows of a table's cells (from 0) that title a section, each with the section network's chance; `least` of 0 gives every
+    row below the header that holds a single cell of text."""
+    marks, out = list(b.marks), {}
+    for r, key in single_rows(b):
+        k = next((i for i, (text, _) in enumerate(marks) if text == key), None)
+        if k is None:
+            continue
+        if marks[k][1] >= least:
+            out[r] = marks[k][1]
+        del marks[:k + 1]
+    return out
 
 
 def overlap(a: Box, b: Box) -> float:
@@ -276,6 +341,35 @@ def in_order(lines: list[Line], width: float) -> list[Line]:
 
 def rows_of(lines: list[Line]) -> list[list[Line]]:
     return [sorted(group, key=lambda line: line.box[0]) for _, group in groupby(lines, key=lambda line: line.row)]
+
+
+def unbroken(lines: list[Line]) -> list[Line]:
+    """The lines, with a justified line whose wide gaps had it read in pieces as one line again."""
+    rows = rows_of(lines)
+    for _ in range(3):
+        whole = [[one_line(row)] if len(row) > 1 and stretched(row, [r[0] for r in rows[max(0, k - 1):k + 2] if len(r) == 1]) else row
+                 for k, row in enumerate(rows)]
+        if all(len(a) == len(b) for a, b in zip(whole, rows)):
+            break
+        rows = whole
+    return [line for row in rows for line in row]
+
+
+def one_line(row: list[Line]) -> Line:
+    return Line(" ".join(line.text for line in row), span(row), min(line.confidence for line in row), row[0].row,
+                words=[w for line in row for w in (line.words or [line])])
+
+
+def stretched(row: list[Line], near: list[Line]) -> bool:
+    """Whether pieces side by side are one justified line: their gaps are alike and they reach from edge to edge of the line above or below."""
+    high = float(np.median([tall(line) for line in row]))
+    parts = sorted((w for line in row for w in (line.words or [line])), key=lambda w: w.box[0])
+    gaps = [b.box[0] - a.box[2] for a, b in zip(parts, parts[1:])]
+    if max(gaps) > STRETCH[0] * high or max(gaps) - min(gaps) > STRETCH[1] * high:
+        return False
+    box = span(row)
+    return any(len(line.text.split()) >= 4 and max(abs(box[0] - line.box[0]), abs(box[2] - line.box[2])) <= 0.5 * high
+               and max(box[1] - line.box[3], line.box[1] - box[3]) <= 0.8 * high for line in near)
 
 
 def top(row: list[Line]) -> float:
@@ -475,7 +569,8 @@ def stacked(boxes: list[Box], near: float) -> list[Box]:
 def told_apart(lines: list[Line], marks: list[Box], level: dict[int, float], nets: list, drawn: tuple[list, list], body: float) -> list[list[list[Line]]] | None:
     """The rows of each table in and near the page finder's areas, as the table network tells them apart."""
     out, given = [], set()
-    areas = {id(line): k for k, mark in reversed(list(enumerate(marks))) for line in lines if inside(line, mark)}
+    around = {id(line): [k for k, mark in enumerate(marks) if inside(line, mark)] for line in lines}
+    areas = {line: own[0] for line, own in around.items() if len(own) == 1}
     for x0, y0, x1, y1 in stacked(marks, APART_NEAR * body):
         box = (x0 - APART_SIDE * body, y0 - APART_REACH * body, x1 + APART_SIDE * body, y1 + APART_REACH * body)
         within = [line for line in lines if id(line) not in given and inside(line, box)]
@@ -810,6 +905,51 @@ def column_sides(boxes: dict, spans: dict, n: int) -> list[tuple[float, float] |
     return sides
 
 
+def over_grid(lines: list[Line], inner: list[Line], grid: Grid, chances: np.ndarray, body: float, height: int, width: int) -> list[Line]:
+    """The lines right above a drawn grid that the page finder sees in the table: headings that stand on the grid, not in it."""
+    own, found, top = {id(line) for line in inner}, [], grid.ys[0]
+    near = [line for line in lines if id(line) not in own and grid.xs[0] - body < (line.box[0] + line.box[2]) / 2 < grid.xs[-1] + body
+            and (line.box[1] + line.box[3]) / 2 < grid.ys[0]]
+    for line in sorted(near, key=lambda line: -line.box[3]):
+        if top - line.box[3] > CROWN_GAP * body or share(chances, line.box, height, width, "table") < 0.5:
+            break
+        found.append(line)
+        top = min(top, line.box[1])
+    return found
+
+
+def heading_rows(nets: list, inner: list[Line], crown: list[Line], drawn: tuple[list, list], body: float, top: float,
+                 columns: int) -> tuple[list[list[str]], dict, list[Line]] | None:
+    """The rows the networks make of the headings above a drawn grid, when they see as many columns in the whole table as the grid has."""
+    if len(crown) < 2:
+        return None
+    made = structure(nets, crown + inner, *drawn, body, floor=TABLE_NET_MEMBER)
+    if made is None or len(made[0][0]) != columns:
+        return None
+    cells, spans, _, pieces, boxes = made
+    start = {r: [box for (at, _), box in boxes.items() if at == r] for r in range(len(cells))}
+    last = next((r for r in range(len(cells)) if any((b + d) / 2 > top for _, b, _, d in start[r])), len(cells))
+    first = next((r for r in range(last) if sum(bool(t) for t in cells[r]) > 1), last)
+    if first == last or last == len(cells):
+        return None
+    kept = {(r - first, c): (min(h, last - r), w) for (r, c), (h, w) in spans.items() if first <= r < last}
+    known, high = {id(w) for p in pieces for w in p}, min(b for r in range(first, last) for _, b, _, _ in start[r])
+    held = [line for line in crown if (line.box[1] + line.box[3]) / 2 > high and any(id(w) in known for w in line.words)]
+    return cells[first:last], {at: size for at, size in kept.items() if size != (1, 1)}, held
+
+
+def shape(cells: list[list[str]]) -> tuple[int, int]:
+    return len(cells), len(cells[0])
+
+
+def own_title(cells: list[list[str]], spans: dict) -> tuple[str, list[list[str]], dict]:
+    """The title ("Table 2. ...") that takes the first row of a drawn table, and the table without that row."""
+    text = cells[0][0].strip()
+    if len(cells) < 3 or any(cells[0][1:]) or spans.get((0, 0), (1, 1))[0] > 1 or not (CAPTION.match(text) and text[:5].lower() == "table"):
+        return "", cells, spans
+    return text, cells[1:], {(r - 1, c): size for (r, c), size in spans.items() if r}
+
+
 def has_header(grid: list[list[str]]) -> bool:
     if len(grid) < 3:
         return False
@@ -854,6 +994,21 @@ def chart_labels(lines: list[Line], box: Box) -> list[Line] | None:
     if len(short) < 4 or len(short) < 0.6 * len(within) or sum(len(r) > 1 for r in rows) > 0.35 * len(rows):
         return None
     return within
+
+
+def only_text(gray: np.ndarray, box: Box, lines: list[Line]) -> bool:
+    """Whether a box holds nothing but lines of text on an even ground, as a coloured text box does."""
+    if sum(len(line.text.split()) > 1 for line in lines) < 2:
+        return False
+    edge = max(4, int(0.04 * min(box[2] - box[0], box[3] - box[1])))
+    x0, y0, x1, y1 = (int(v) for v in (box[0] + edge, box[1] + edge, box[2] - edge, box[3] - edge))
+    ground = np.zeros(gray.shape, bool)
+    ground[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = True
+    for line in lines:
+        pad = 0.25 * tall(line)
+        ground[max(0, int(line.box[1] - pad)):max(0, int(line.box[3] + pad)), max(0, int(line.box[0] - pad)):max(0, int(line.box[2] + pad))] = False
+    rest = gray[ground].astype(np.int16)
+    return rest.size > 0 and float((np.abs(rest - np.median(rest)) > GROUND[0]).mean()) < GROUND[1]
 
 
 def pictures(gray: np.ndarray, lines: list[Line], body: float) -> list[Box]:
@@ -1155,23 +1310,44 @@ def layout(image: Image.Image | np.ndarray, lines: list[Line], words: dict | Non
     gray = np.asarray(picture.convert("L"))
     slope = page_lean(gray, lines) if lines else 0.0
     if abs(slope) < LEVEL_FROM:
-        return level_layout(picture, gray, lines, words, roles, nets, line_nets)
+        return level_layout(lambda box: data_uri(picture, box), gray, lines, words, roles, nets, line_nets)
     angle = float(np.degrees(np.arctan(slope)))
     level = turn(gray, angle)
-    fill = tuple(int(v) for v in np.median(np.asarray(picture.convert("RGB").reduce(8)).reshape(-1, 3), 0))
-    picture = picture.convert("RGB").rotate(angle, Image.BICUBIC, expand=True, fillcolor=fill)
     there = lambda points: turn_back(points, -angle, gray.shape, level.shape)
     back = lambda points: turn_back(points, angle, level.shape, gray.shape)
+
+    def cut_out(box: Box) -> str:
+        page = picture if picture.mode == "RGB" else picture.convert("RGB")
+        fill = tuple(int(v) for v in np.median(np.asarray(page.reduce(8)).reshape(-1, 3), 0))
+        x0, y0, x1, y1 = max(0, int(box[0]) - 4), max(0, int(box[1]) - 4), min(level.shape[1], int(box[2]) + 4), min(level.shape[0], int(box[3]) + 4)
+        (x, y), (ax, ay), (bx, by) = back([(x0, y0), (x0 + 1, y0), (x0, y0 + 1)])
+        part = page.transform((x1 - x0, y1 - y0), Image.AFFINE, (ax - x, bx - x, x, ay - y, by - y, y), Image.BICUBIC, fillcolor=fill)
+        return data_uri(part, (0, 0, x1 - x0, y1 - y0))
+
     moved = [turned_line(line, there) for line in lines]
     first = {id(b): a for a, b in zip(lines, moved)}
-    blocks = level_layout(picture, level, moved, words, roles, nets, line_nets)
+    blocks = level_layout(cut_out, level, moved, words, roles, nets, line_nets)
     for b in blocks:
         b.box = around(back(corners(b.box)))
         b.lines = [first.get(id(line)) or turned_line(line, back) for line in b.lines]
     return blocks
 
 
-def bears_out(grid: Grid, inner: list[Line], lines: list[Line], marks: list[Box], nets: list | None, drawn: tuple[list, list], body: float) -> bool:
+def through_edges(lines: list[Line], xs: list[float], ys: list[float], body: float) -> set[tuple[int, int]]:
+    """The cells (row, column) out of which a line of text runs on into the next column with no more than a word's space."""
+    found = set()
+    for line in lines:
+        row = bisect_right(ys, (line.box[1] + line.box[3]) / 2) - 1
+        words = sorted(line.words or [], key=lambda w: w.box[0])
+        for a, b in zip(words, words[1:]):
+            c, d = (bisect_right(xs, (w.box[0] + w.box[2]) / 2) - 1 for w in (a, b))
+            if d == c + 1 and b.box[0] - a.box[2] < WORD_SPACE * body:
+                found.add((row, c))
+    return found
+
+
+def bears_out(grid: Grid, inner: list[Line], lines: list[Line], marks: list[Box], nets: list | None, drawn: tuple[list, list], body: float,
+              most: float = FAINT_APART) -> bool:
     """Whether a grid made of faint lines and shaded cells holds all of the table the page finder marked there, and the table
     networks agree with its cells. Row edges they find missing are added to it."""
     if not nets:
@@ -1181,19 +1357,20 @@ def bears_out(grid: Grid, inner: list[Line], lines: list[Line], marks: list[Box]
             marked = [line for line in lines if grid_inside(line, box)]
             if sum(not grid_inside(line, grid.box) for line in marked) > FAINT_OUTSIDE * len(marked):
                 return False
-    inner = [part for line in inner for part in cut_at(line, grid.xs)]
+    whole, inner = inner, [part for line in inner for part in cut_at(line, grid.xs)]
     apart, edges, beside, below = second_look(nets, inner, *drawn, body, grid.xs, grid.ys)
     if edges:
         grid.across += [(y, grid.xs[0], grid.xs[-1]) for y in edges]
         grid.ys = sorted(grid.ys + edges)
         apart, _, beside, below = second_look(nets, inner, *drawn, body, grid.xs, grid.ys)
     xs, ys = grid.xs, grid.ys
-    grid.down += [(xs[c + 1], ys[r], ys[r + 1]) for r, c in beside if 0 <= r < len(ys) - 1 and 0 <= c < len(xs) - 2]
+    through = through_edges(whole, xs, ys, body)
+    grid.down += [(xs[c + 1], ys[r], ys[r + 1]) for r, c in beside if 0 <= r < len(ys) - 1 and 0 <= c < len(xs) - 2 and (r, c) not in through]
     grid.across += [(ys[r + 1], xs[c], xs[c + 1]) for r, c in below if 0 <= r < len(ys) - 2 and 0 <= c < len(xs) - 1]
-    return apart <= FAINT_APART
+    return apart <= most
 
 
-def level_layout(picture: Image.Image, gray: np.ndarray, lines: list[Line], words: dict | None = None, roles: Roles | None = None,
+def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Line], words: dict | None = None, roles: Roles | None = None,
                  nets: list | None = None, line_nets: list | None = None) -> list[Block]:
     height, width = gray.shape
     lines = in_order([line for line in lines if line.text.strip()], width)
@@ -1209,31 +1386,52 @@ def level_layout(picture: Image.Image, gray: np.ndarray, lines: list[Line], word
     if chances is not None:
         order = page_order([line.box for line in lines], [line.text for line in lines], marks + frames(*drawn, body, width * height), width)
         lines = [replace(lines[i], row=r) for r, group in enumerate(order) for i in group]
+    lines = unbroken(lines)
     known = Known(line_nets, gray, lines, chances) if line_nets and chances is not None and lines else None
     ruled: list[Block] = []
-    for grid in grids(gray, body, [w.box for line in lines for w in (line.words or [line])], drawn):
+    candidates = grids(gray, body, [w.box for line in lines for w in (line.words or [line])], drawn)
+    for grid in candidates:
         if any(overlap(grid.box, t.box) > 0.5 * area_of(grid.box) for t in ruled):
             continue
         if any(inside_share(grid.box, box) > 0.8 and area_of(grid.box) < GRID_PART * area_of(box) for box in marks):
             continue
+        grid = grid if grid.faint else with_bands(grid, lines, body)
+        whole = any(not g.faint and overlap(g.box, grid.box) > FIRM_WHOLE * area_of(grid.box) for g in candidates)
+        most = FAINT_APART if whole else FAINT_PIECES
         inner = [line for line in lines if grid_inside(line, (grid.xs[0], grid.ys[0], grid.xs[-1], grid.ys[-1]))]
         if grid.faint and (chances is None or share(chances, grid.box, height, width, "picture") > share(chances, grid.box, height, width, "table")
-                           or len(inner) < sum(grid_inside(line, grid.box) for line in lines) or not bears_out(grid, inner, lines, marks, nets, drawn, body)):
+                           or len(inner) < sum(grid_inside(line, grid.box) for line in lines) or not bears_out(grid, inner, lines, marks, nets, drawn, body, most)):
             continue
         made, sides = grid_cells(grid, inner, body), list(zip(grid.xs, grid.xs[1:]))
         if made is not None and len(grid.xs) == 2 and (side_by_side(inner) or len(inner) > len(grid.ys) - 1
                                                        or not listing([row[0] for row in made[0]], ONE_COLUMN_WORDS)):
             made = None
-        if made is not None and nets and len(grid.xs) > 2 and crowded(nets, inner, *drawn, body, grid.xs, grid.ys) > GRID_CROWDED:
-            learned = net_cells(nets, inner, drawn, body)
-            if learned is not None:
-                made, sides = learned[:2], column_sides(learned[3], learned[1], len(learned[0][0]))
+        heads = None
+        if made is not None and nets:
+            lacking, heads = grid_look(nets, inner, *drawn, body, grid.xs, grid.ys)
+            learned = net_cells(nets, inner, drawn, body) if len(grid.xs) > 2 and (lacking or odd_shaped(grid, inner, body)) else None
+            if learned is not None and (lacking or shape(learned[0]) == shape(made[0])):
+                made, heads, sides = learned[:2], learned[2], column_sides(learned[3], learned[1], len(learned[0][0]))
+        if made is not None and chances is not None and len(grid.ys) - 1 <= GRID_UNSURE_ROWS \
+                and share(chances, grid.box, height, width, "table") < GRID_UNSURE:
+            made = None
         if made is None or (chances is not None and share(chances, grid.box, height, width, "picture") > GRID_PICTURE
                             and share(chances, grid.box, height, width, "table") < ROLE_KEEP_TABLE and grid_filled(*made) < GRID_FILLED):
             continue
         table = Block("table", inner, grid.box)
-        table.cells, table.spans = made
-        table.header = has_header(table.cells)
+        table.caption, table.cells, table.spans = own_title(*made)
+        table.above = bool(table.caption)
+        table.header = has_header(table.cells) if heads is None else max(0, heads - bool(table.caption))
+        if MOVE_DOLLARS:
+            table.cells = moved_dollars(table.cells)
+        if nets and chances is not None and not table.caption:
+            crown = heading_rows(nets, inner, over_grid(lines, inner, grid, chances, body, height, width), drawn, body, grid.ys[0], len(table.cells[0]))
+            if crown is not None:
+                rows, spans, held = crown
+                table.spans = spans | {(r + len(rows), c): size for (r, c), size in table.spans.items()}
+                table.cells, table.header, table.lines = rows + table.cells, len(rows) + table.header, inner + held
+                for line in held:
+                    table.box = union(table.box, line.box)
         table.columns = sides if len(sides) == len(table.cells[0]) else []
         ruled.append(table)
     taken = {id(line) for t in ruled for line in t.lines}
@@ -1247,9 +1445,10 @@ def level_layout(picture: Image.Image, gray: np.ndarray, lines: list[Line], word
         f.box = without_edges(f.box, [line.box for line in lines if not inside(line, f.box)])
     if chances is not None:
         figures = [f for f in figures if len(f.lines) < 3 or share(chances, f.box, height, width, "table") < TABLE_NO_PICTURE]
+    figures = [f for f in figures if not only_text(gray, f.box, f.lines)]
     for f in figures:
         f.text = " ".join(line.text for line in f.lines)
-        f.picture = data_uri(picture, f.box)
+        f.picture = cut_out(f.box)
     taken = {id(line) for f in figures for line in f.lines}
     lines = [line for line in lines if id(line) not in taken]
 
@@ -1292,8 +1491,10 @@ def level_layout(picture: Image.Image, gray: np.ndarray, lines: list[Line], word
     ref = float(np.median([seen[id(line)][0] / size[id(line)] for line in long])) if long else 0.0
     weight = {id(line): (seen[id(line)][0] / size[id(line)] / ref if ref and seen[id(line)][0] else 1.0) for line in lines}
 
+    counted = in_sequence([row[0] for row in rows if len(row) == 1], body)
+
     def goes_on(block: Block, line: Line) -> bool:
-        if BULLETED.match(line.text):
+        if BULLETED.match(line.text) or id(line) in counted:
             return False
         last = block.lines[-1]
         near = known.together(last, line) if known and line.box[1] - last.box[3] > -0.6 * min(tall(last), tall(line)) else None
@@ -1330,12 +1531,16 @@ def level_layout(picture: Image.Image, gray: np.ndarray, lines: list[Line], word
             table.cells = cells(run, cols, body, table.spans, boxes)
             table.header = has_header(table.cells)
             made = net_cells(nets, table.lines, drawn, body) if nets else None
-            if made is not None and empty_share(made[0], made[1]) <= empty_share(table.cells) + TABLE_NET_EMPTY:
+            if made is not None and empty_share(made[0], made[1]) > empty_share(table.cells) + TABLE_NET_EMPTY:
+                made = None
+            if made is not None:
                 table.cells, table.spans, heads, boxes = made
-                table.header = heads > 0
+                table.header = heads
             table.columns = column_sides(boxes, table.spans, len(table.cells[0]) if table.cells else 0)
-            table.cells, table.spans = join_heads(with_dollars(table.cells), table.spans, boxes, drawn[0])
-            table.spans = reach_down(table.cells, table.spans, head_count(table.cells))
+            table.cells = moved_dollars(with_dollars(table.cells)) if MOVE_DOLLARS else with_dollars(table.cells)
+            if made is None:
+                table.cells, table.spans = join_heads(table.cells, table.spans, boxes, drawn[0])
+                table.spans = reach_down(table.cells, table.spans, head_count(table.cells))
             blocks.append(table)
             k = end
             continue
@@ -1370,6 +1575,9 @@ def level_layout(picture: Image.Image, gray: np.ndarray, lines: list[Line], word
                 b.kind = "li"
 
     blocks = numbered_heads(blocks, words)
+    for b in blocks:
+        if b.kind in ("p", "li") and len(b.lines) > 1:
+            b.text = kept_breaks(b, blocks, words)
     if known:
         blocks = notes_last(blocks, known)
     for f in sorted(ruled, key=lambda t: t.box[1]) + sorted(figures, key=lambda f: f.box[1]):
@@ -1400,7 +1608,13 @@ def level_layout(picture: Image.Image, gray: np.ndarray, lines: list[Line], word
                 shown.caption, b.kind = f"{shown.caption} {b.text}".strip(), "gone"
             else:
                 b.kind = "p"
-    return [b for b in blocks if b.kind != "gone"]
+    blocks = [b for b in blocks if b.kind != "gone"]
+    sections = getattr(nets, "sections", None)
+    if sections is not None:
+        for b in blocks:
+            if b.kind == "table" and b.cells:
+                b.marks = section_marks(sections, b, drawn, body)
+    return blocks
 
 
 def without_edges(box: Box, texts: list[Box]) -> Box:
@@ -1438,6 +1652,73 @@ def notes_last(blocks: list[Block], known: Known) -> list[Block]:
         b.note = True
     last = max((k for k, b in enumerate(blocks) if id(b) not in held and b.kind not in ("head", "foot")), default=-1)
     return [b for b in blocks[:last + 1] if id(b) not in held] + [b for b in text if id(b) in held] + [b for b in blocks[last + 1:] if id(b) not in held]
+
+
+def markers(text: str) -> set[tuple[str, int]]:
+    """What the number or letter before an item can stand for: "b)" is the second letter, "v." the fifth Roman number and the 22nd letter."""
+    m = MARKER.match(text)
+    if not m:
+        return set()
+    sign, end = m.group(1), m.group(2)
+    if sign.isdigit():
+        return {(end + "1", int(sign))}
+    found = {(end + ("a" if sign.islower() else "A"), ord(sign.lower()) - 96)} if len(sign) == 1 else set()
+    return found | ({(end + "i", ROMANS.index(sign.lower()) + 1)} if sign.lower() in ROMANS else set())
+
+
+def in_sequence(lines: list[Line], body: float) -> set[int]:
+    """The lines that begin with a number or letter of a list, for one that stands below or above has the number after or before it."""
+    marks = [markers(line.text) for line in lines]
+    out: set[int] = set()
+    for i, line in enumerate(lines):
+        after = {(kind, k + 1) for kind, k in marks[i]}
+        for j in range(i + 1, min(len(lines), i + SEQUENCE_REACH) if after else 0):
+            if after & marks[j] and abs(lines[j].box[0] - line.box[0]) < body:
+                out |= {id(line), id(lines[j])}
+                break
+    return out
+
+
+def kept_breaks(block: Block, blocks: list[Block], words: dict | None) -> str:
+    """The text of a paragraph, with the ends of lines that were meant, as in an address or a list of names. Such a line leaves room for the
+    first words of the next one, which starts with a capital letter or a number."""
+    lines, high = block.lines, float(np.median([tall(line) for line in block.lines]))
+    if any(b.box[1] < a.box[3] - 0.6 * high for a, b in zip(lines, lines[1:])):
+        return block.text
+    left, right = block.box[0], block.box[2]
+    starts = [begins(b.text) and not GOES_ON.search(a.text) for a, b in zip(lines, lines[1:])]
+    if all(starts):
+        right = max([right] + [b.box[2] for b in blocks if b is not block and b.kind in ("p", "li") and abs(b.box[0] - left) < high])
+    one, two = ([used(a, left, right, high) + first_words(b, n) + 0.8 * high < right - left for a, b in zip(lines, lines[1:])] for n in (1, 2))
+    meant = [new and free for new, free in zip(starts, two)]
+    ends = [line.box[2] - line.box[0] for line in lines]
+    if all(starts) and (2 * sum(one) >= len(one) or len(one) >= NAMES_FROM and max(ends) - min(ends[:-1]) > NAMES_FROM * high) and not block.text.isupper():
+        meant = starts
+    if sum(meant) <= 2 * sum(free and not new for new, free in zip(starts, one)):
+        return block.text
+    parts = [[lines[0]]]
+    for line, new in zip(lines[1:], meant):
+        if new:
+            parts.append([])
+        parts[-1].append(line)
+    return "\n".join(joined(part, words) for part in parts)
+
+
+def begins(text: str) -> bool:
+    word = text.split()[0] if text.split() else ""
+    return word[:1].isupper() or word[:1].isdigit() or word[:1] in "(\u2610\u2611$\u20ac\u00a3" or word.endswith(":") or "@" in word or word.startswith(("http", "www."))
+
+
+def first_words(line: Line, n: int) -> float:
+    if line.words:
+        return line.words[min(n, len(line.words)) - 1].box[2] - line.box[0]
+    return (line.box[2] - line.box[0]) * len(" ".join(line.text.split()[:n])) / max(1, len(line.text))
+
+
+def used(line: Line, left: float, right: float, high: float) -> float:
+    """How much of the block's width a line takes; a centred one is measured by itself."""
+    middle = abs(line.box[0] + line.box[2] - left - right) < 0.5 * high and line.box[0] - left > high
+    return line.box[2] - (line.box[0] if middle else left)
 
 
 def numbered_heads(blocks: list[Block], words: dict | None) -> list[Block]:
@@ -1544,11 +1825,35 @@ def grouped(blocks: list[Block]) -> list[Block | tuple[str, list[str]]]:
     return out
 
 
+def column_groups(b: Block) -> list[int]:
+    """The widths of the groups of columns under a table's spanning headings, when these part the columns in one way."""
+    cols, starts = len(b.cells[0]), {}
+    for (r, c), (_, w) in b.spans.items():
+        if r < header_rows(b) and 1 < w < cols:
+            if any(c < at + n and at < c + w and (at, n) != (c, w) for at, n in starts.items()):
+                return []
+            starts[c] = w
+    out, c = [], 0
+    while starts and c < cols:
+        out.append(starts.get(c, 1))
+        c += out[-1]
+    return out
+
+
+def row_labels(b: Block) -> bool:
+    """Whether the first column names the rows of a table: short texts with letters, nearly all of them different."""
+    heads = header_rows(b)
+    names = [row[0].strip() for r, row in enumerate(b.cells) if r >= heads and b.spans.get((r, 0), (1, 1))[1] == 1 and any(t.strip() for t in row[1:])]
+    named = [t for t in names if any(ch.isalpha() for ch in t)]
+    return (0 < heads < len(b.cells) and len(b.cells[0]) > 1 and len(names) > 1 and len(named) >= LABELLED * len(names)
+            and len(set(named)) >= LABELLED * len(named) and float(np.median([len(t) for t in named])) <= LABEL_LENGTH)
+
+
 def page_html(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en") -> str:
     """The web page for blocks that have been through `arrange`."""
     from samocr import __version__
 
-    esc = lambda s: html.escape(s, quote=False)
+    esc = lambda s: html.escape(s, quote=False).replace("\n", "<br>\n")
     out = ["<!DOCTYPE html>", f'<html lang="{html.escape(lang)}">', "<head>", '<meta charset="utf-8">',
            '<meta name="viewport" content="width=device-width, initial-scale=1">', f'<meta name="generator" content="SamOCR {__version__}">',
            f"<title>{esc(title)}</title>", f"<style>\n{STYLE}\n</style>", "</head>", "<body>", "<main>"]
@@ -1561,21 +1866,27 @@ def page_html(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en"
         if b.kind in ("row", "head", "foot") and len(b.lines) > 1:
             return '<p class="row">' + " ".join(f"<span>{esc(line.text)}</span>" for line in b.lines) + "</p>"
         if b.kind == "table":
-            rows = []
+            heads, groups, labels, titled = header_rows(b), column_groups(b), row_labels(b), section_rows(b)
             hidden = {(r + i, c + j) for (r, c), (h, w) in b.spans.items() for i in range(h) for j in range(w)} - set(b.spans)
+            rows = []
             for r, row in enumerate(b.cells):
-                cell = "th" if r < header_rows(b) else "td"
-                scope = ' scope="col"' if cell == "th" else ""
                 parts = []
                 for c, text in enumerate(row):
                     if (r, c) in hidden:
                         continue
                     h, w = b.spans.get((r, c), (1, 1))
+                    scope = (("colgroup" if w > 1 and groups else "col") if r < heads else "rowgroup" if r in titled and text.strip()
+                             else "row" if c == 0 and labels and w == 1 and text.strip() else "")
+                    cell = f'th scope="{scope}"' if scope else "td"
                     extra = (f' rowspan="{h}"' if h > 1 else "") + (f' colspan="{w}"' if w > 1 else "")
-                    parts.append(f"<{cell}{scope}{extra}>{esc(text)}</{cell}>")
+                    parts.append(f"<{cell}{extra}>{esc(text)}</{cell[:2]}>")
                 rows.append("<tr>" + "".join(parts) + "</tr>")
             caption = f"<caption>{esc(b.caption)}</caption>" if b.caption else ""
-            return "<table>" + caption + "".join(rows) + "</table>"
+            cols = "".join(f'<colgroup span="{n}"></colgroup>' for n in groups)
+            head = "<thead>" + "".join(rows[:heads]) + "</thead>" if 0 < heads < len(rows) else ""
+            cuts = sorted({heads if head else 0} | {r for r in titled if r > heads})
+            parts = ["<tbody>" + "".join(rows[a:z]) + "</tbody>" for a, z in zip(cuts, cuts[1:] + [len(rows)])]
+            return "<table>" + caption + cols + head + "".join(parts) + "</table>"
         if b.kind == "figure":
             caption = f"<figcaption>{esc(b.caption)}</figcaption>" if b.caption else ""
             image = f'<img src="{b.picture}" alt="{html.escape(b.text)}">'
@@ -1645,6 +1956,23 @@ def with_dollars(cells: list[list[str]]) -> list[list[str]]:
     return cells
 
 
+def moved_dollars(cells: list[list[str]]) -> list[list[str]]:
+    """A dollar sign read at the end of a cell after its amount: the sign of the amount in the next cell, or, when that one has its
+    own, this amount's sign read out of place."""
+    out = [list(row) for row in cells]
+    for row in out:
+        for c, text in enumerate(row):
+            m = TRAILING_DOLLAR.fullmatch(text.strip())
+            if not m:
+                continue
+            after = next((k for k in range(c + 1, len(row)) if row[k].strip()), None)
+            if after == c + 1 and AMOUNT_START.match(row[after].strip()) and not row[after].lstrip().startswith("$"):
+                row[c], row[after] = m[1], "$ " + row[after].strip()
+            elif (after is None or row[after].lstrip().startswith("$")) and not m[1].startswith("$"):
+                row[c] = "$ " + m[1]
+    return out
+
+
 def empty_share(grid: list[list[str]], spans: dict | None = None) -> float:
     """The share of a grid's cells with no text, leaving out those a merged cell covers."""
     covered = set()
@@ -1701,25 +2029,32 @@ class Page:
     runs_on: bool = False
 
 
+def page_words(ocr: OCR, lines: list[Line]) -> tuple[str, dict | None]:
+    """The language of the text and how often each of its words is used."""
+    lexicon = getattr(ocr.recognizer, "lexicon", None)
+    if lexicon is None:
+        return "en", None
+    language = lexicon.language([line.text for line in lines])
+    return language, lexicon.of(language).freq
+
+
 def read_pages(ocr: OCR, path: str | Path, dpi: float | None = None, pages: list[int] | None = None, cores: int | None = None,
                roles: Roles | bool | None = None, keep: Callable[[Image.Image], object] | None = None) -> list[Page]:
     """Read an image file or PDF and lay out each page; `keep` turns each page picture into what its Page holds."""
     roles = page_roles(ocr) if roles is None or roles is True else roles or None
     nets, line_nets = page_tables(ocr), page_lines(ocr) if roles else None
     read = ocr.read_files([path], dpi, pages, cores=cores)[0] if cores else None
-    lexicon = getattr(ocr.recognizer, "lexicon", None)
-    words = lexicon.freq if lexicon is not None else None
     done = []
     for k, (n, image, d) in enumerate(page_images(path, dpi, pages)):
         lines = read[k] if read is not None else ocr.read(image, d)
-        done.append(Page(n, layout(image, lines, words, roles, nets, line_nets), lines, image.width, image.height,
+        done.append(Page(n, layout(image, lines, page_words(ocr, lines)[1], roles, nets, line_nets), lines, image.width, image.height,
                          d or max(image.size) / PAGE_LENGTH, keep(image) if keep else None))
     return done
 
 
 def export(ocr: OCR, path: str | Path, dpi: float | None = None, pages: list[int] | None = None, cores: int | None = None,
-           lang: str = "en", roles: Roles | bool | None = None) -> str:
+           lang: str | None = None, roles: Roles | bool | None = None) -> str:
     """Read an image file or PDF and return it as one web page; roles=False lays it out without the page finder."""
     done = read_pages(ocr, path, dpi, pages, cores, roles)
-    lexicon = getattr(ocr.recognizer, "lexicon", None)
-    return document([(p.number, p.blocks) for p in done], Path(path).stem, lang, lexicon.freq if lexicon is not None else None)
+    language, words = page_words(ocr, [line for p in done for line in p.lines])
+    return document([(p.number, p.blocks) for p in done], Path(path).stem, lang or language, words)

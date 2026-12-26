@@ -4,7 +4,7 @@ import torch
 
 from samocr import table_net
 from samocr.pipeline import Line, Word
-from samocr.table_net import (FEATURES, PITCH_FEATURES, ROOM_FEATURES, TEXT_FEATURES, TableNet, crowded, decode, inputs, own_lines, pieces,
+from samocr.table_net import (FEATURES, PITCH_FEATURES, ROOM_FEATURES, TEXT_FEATURES, TableNet, decode, grid_look, inputs, own_lines, part_rows, pieces,
                               pitch_features, room_features, straightened, structure, table_lines, tables_among, visual_lines)
 
 
@@ -151,6 +151,17 @@ def test_numbers_that_share_a_drawn_cell_are_noticed(says):
              for r, y in enumerate((10, 40, 70, 100, 130)) for t, x in ((f"{r}1", 10), (f"{r}2", 210))]
     grid = [0.0, 200.0, 400.0], [0.0, 160.0]
     says()
-    assert crowded([Told()], lines, [], [], 20.0, *grid) == 1.0
+    assert grid_look([Told()], lines, [], [], 20.0, *grid)[0]
     says(cell=lambda boxes: (boxes[:, None, 0] == boxes[None, :, 0]).astype(float))
-    assert crowded([Told()], lines, [], [], 20.0, *grid) == 0.0
+    assert not grid_look([Told()], lines, [], [], 20.0, *grid)[0]
+
+
+def test_two_cells_in_one_place_make_two_rows_and_the_label_between_them_fills_both():
+    spots = np.array([[0, 5, 4, 6], [8, 2, 14, 3], [5, 8, 6, 9], [10, 8, 11, 9], [15, 7, 16, 9], [0, 12, 4, 13], [5, 12, 6, 13], [10, 12, 11, 13], [15, 12, 16, 13]], float)
+    place = [(0, 1, 0, 1), (0, 1, 2, 3), (0, 1, 1, 2), (0, 1, 2, 3), (0, 1, 3, 4), (1, 2, 0, 1), (1, 2, 1, 2), (1, 2, 2, 3), (1, 2, 3, 4)]
+    assert part_rows(place, spots) == [(0, 2, 0, 1), (0, 1, 2, 3), (1, 2, 1, 2), (1, 2, 2, 3), (1, 2, 3, 4), (2, 3, 0, 1), (2, 3, 1, 2), (2, 3, 2, 3), (2, 3, 3, 4)]
+
+
+def test_a_cell_over_several_rows_ends_where_the_one_below_it_begins():
+    spots = np.array([[0, 2, 4, 3], [0, 7, 4, 8], [9, 2, 11, 3], [9, 7, 11, 8], [9, 12, 11, 13]], float)
+    assert part_rows([(0, 3, 0, 1), (1, 2, 0, 1), (0, 1, 1, 2), (1, 2, 1, 2), (2, 3, 1, 2)], spots)[:2] == [(0, 1, 0, 1), (1, 2, 0, 1)]

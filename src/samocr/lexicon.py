@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,10 @@ UNSEEN = 0.02
 MAX_CANDIDATES = 400
 CACHE_SIZE = 50_000
 PUNCTUATION = ".,;:!?\"'()"
+COMMON_LEAST = 12
+COMMON_STEPS = 20
+LANGUAGE_LEAD = 1.5
+WORD = re.compile(r"[^\W\d_]+")
 
 
 def fold(c: str) -> int:
@@ -19,10 +24,19 @@ def fold(c: str) -> int:
     return ord(s) if len(s) == 1 else ord(c)
 
 
+def unpack(words: np.ndarray) -> list[str]:
+    return (words.tobytes().decode("utf-8") if words.dtype == np.uint8 else str(words)).split("\n")
+
+
 class Lexicon:
-    def __init__(self, path: str | Path):
-        data = np.load(path)
-        words, freqs = str(data["words"]).split("\n"), data["uses"]
+    def __init__(self, path: str | Path, language: str = "en"):
+        self.path, self.others = Path(path), {}
+        data, tail = np.load(path), "" if language == "en" else f"_{language}"
+        words, freqs = unpack(data[f"words{tail}"]), data[f"uses{tail}"]
+        self.languages = str(data["languages"]).split() if "languages" in data else []
+        if self.languages and language == "en":
+            self.common = {word: i for i, word in enumerate(unpack(data["common"]))}
+            self.common_uses = data["common_uses"].astype(np.float32) / COMMON_STEPS
         self.freq = dict(zip(words, freqs.tolist()))
         lengths = np.array([len(w) for w in words])
         self.by_length = {}
@@ -35,6 +49,23 @@ class Lexicon:
             hist = np.stack([(folded % 32 == v).sum(1) for v in range(32)], 1).astype(np.int8)
             self.by_length[n] = ([words[j] for j in idx], codes, folded, hist, np.log(freqs[idx]))
         self.cache: dict[tuple[str, int], list[tuple[str, float, float]]] = {}
+
+    def language(self, texts: list[str]) -> str:
+        if not self.languages:
+            return "en"
+        rows = [self.common[w] for w in WORD.findall(" ".join(texts).lower()) if w in self.common]
+        if len(rows) < COMMON_LEAST:
+            return "en"
+        score = self.common_uses[rows].mean(0)
+        best = int(score.argmax())
+        return self.languages[best] if score[best] > score[0] + LANGUAGE_LEAD else "en"
+
+    def of(self, language: str) -> Lexicon:
+        if language == "en":
+            return self
+        if language not in self.others:
+            self.others[language] = Lexicon(self.path, language)
+        return self.others[language]
 
     def near(self, word: str, max_edits: int) -> list[tuple[str, float, float]]:
         key = (word, max_edits)

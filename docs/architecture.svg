@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="910" height="132" viewBox="0 0 910 132" font-family="Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1092" height="132" viewBox="0 0 1092 132" font-family="Helvetica, Arial, sans-serif">
 <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#5b8bc9"/></marker></defs>
-<rect width="910" height="132" fill="#ffffff"/>
+<rect width="1092" height="132" fill="#ffffff"/>
 <rect x="16" y="16" width="150" height="100" rx="8" fill="#eef4fb" stroke="#5b8bc9" stroke-width="1.4"/>
 <text x="91.0" y="54.0" font-size="15" font-weight="bold" fill="#2f5f9e" text-anchor="middle">Page</text>
 <text x="91.0" y="76.0" font-size="12.5" fill="#2f5f9e" text-anchor="middle">image or PDF</text>
@@ -16,16 +16,22 @@
 <text x="455.0" y="45.5" font-size="15" font-weight="bold" fill="#2f5f9e" text-anchor="middle">Line recognizer</text>
 <text x="455.0" y="67.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">CNN + transformer</text>
 <text x="455.0" y="84.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">4 layers, CTC output</text>
-<text x="455.0" y="101.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">3.8 M weights, 7.6 MB</text>
+<text x="455.0" y="101.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">3.8 M weights, 7.7 MB</text>
 <line x1="534" y1="66.0" x2="558" y2="66.0" stroke="#5b8bc9" stroke-width="1.5" marker-end="url(#arrow)"/>
 <rect x="562" y="16" width="150" height="100" rx="8" fill="#eef4fb" stroke="#5b8bc9" stroke-width="1.4"/>
-<text x="637.0" y="45.5" font-size="15" font-weight="bold" fill="#2f5f9e" text-anchor="middle">Decoding</text>
-<text x="637.0" y="67.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">beam search with</text>
-<text x="637.0" y="84.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">letter counts, 53 MB</text>
-<text x="637.0" y="101.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">word list, 1.7 MB</text>
+<text x="637.0" y="45.5" font-size="15" font-weight="bold" fill="#2f5f9e" text-anchor="middle">Second look</text>
+<text x="637.0" y="67.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">unsure lines read</text>
+<text x="637.0" y="84.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">again at 64 pixels</text>
+<text x="637.0" y="101.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">9.2 M weights, 18.5 MB</text>
 <line x1="716" y1="66.0" x2="740" y2="66.0" stroke="#5b8bc9" stroke-width="1.5" marker-end="url(#arrow)"/>
 <rect x="744" y="16" width="150" height="100" rx="8" fill="#eef4fb" stroke="#5b8bc9" stroke-width="1.4"/>
-<text x="819.0" y="54.0" font-size="15" font-weight="bold" fill="#2f5f9e" text-anchor="middle">Text</text>
-<text x="819.0" y="76.0" font-size="12.5" fill="#2f5f9e" text-anchor="middle">lines with boxes</text>
-<text x="819.0" y="93.0" font-size="12.5" fill="#2f5f9e" text-anchor="middle">and confidence</text>
+<text x="819.0" y="45.5" font-size="15" font-weight="bold" fill="#2f5f9e" text-anchor="middle">Decoding</text>
+<text x="819.0" y="67.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">beam search with</text>
+<text x="819.0" y="84.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">letter counts, 21 MB</text>
+<text x="819.0" y="101.5" font-size="12.5" fill="#2f5f9e" text-anchor="middle">word lists, 7.7 MB</text>
+<line x1="898" y1="66.0" x2="922" y2="66.0" stroke="#5b8bc9" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="926" y="16" width="150" height="100" rx="8" fill="#eef4fb" stroke="#5b8bc9" stroke-width="1.4"/>
+<text x="1001.0" y="54.0" font-size="15" font-weight="bold" fill="#2f5f9e" text-anchor="middle">Text</text>
+<text x="1001.0" y="76.0" font-size="12.5" fill="#2f5f9e" text-anchor="middle">lines with boxes</text>
+<text x="1001.0" y="93.0" font-size="12.5" fill="#2f5f9e" text-anchor="middle">and confidence</text>
 </svg>

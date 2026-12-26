@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from samocr.charlm import CharNgram, align, beam_search, fnv_hash, logaddexp
+from samocr.charlm import COUNT_STEPS, CharNgram, align, beam_search, fnv_hash, logaddexp
 
 
 def make_counts(path, text, order=3):
@@ -23,6 +23,19 @@ def test_counts_and_probabilities(tmp_path):
     lm = CharNgram(tmp_path / "c.npz")
     assert lm.count("the") == 60
     assert lm.count("xyz") == 0
+    assert lm.log_prob("th", "e") > lm.log_prob("th", "q")
+
+
+def test_short_hashes_with_counts_on_a_log_scale(tmp_path):
+    make_counts(tmp_path / "c.npz", "the cat the hat the mat " * 20)
+    data, tables = np.load(tmp_path / "c.npz"), {}
+    for k in (1, 2, 3):
+        order = np.argsort((data[f"h{k}"] & np.uint64(0xFFFFFFFF)).astype(np.uint32))
+        tables[f"h{k}"] = (data[f"h{k}"] & np.uint64(0xFFFFFFFF)).astype(np.uint32)[order]
+        tables[f"c{k}"] = np.round(np.log(data[f"c{k}"][order]) * COUNT_STEPS).astype(np.uint8)
+    np.savez(tmp_path / "short.npz", n=int(data["n"]), **tables)
+    lm = CharNgram(tmp_path / "short.npz")
+    assert abs(lm.count("the") - 60) <= 2 and lm.count("xyz") == 0
     assert lm.log_prob("th", "e") > lm.log_prob("th", "q")
 
 

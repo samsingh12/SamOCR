@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="SamOCR 0.1.7">
+<meta name="generator" content="SamOCR 0.1.8">
 <title>Supply Order Form</title>
 <style>
 body{font-family:system-ui,sans-serif;line-height:1.5;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#111}
@@ -11,6 +11,7 @@ section.page{border-bottom:1px solid #ccc;margin-bottom:2rem;padding-bottom:1rem
 .running{color:#666;font-size:.85em}
 table{border-collapse:collapse;margin:1rem 0}
 th,td{border:1px solid #bbb;padding:.2rem .5rem;text-align:left;vertical-align:top}
+tbody th{font-weight:inherit}
 figure{margin:1rem 0}
 figure img{max-width:100%;height:auto}
 ul.marks,ol.marks{list-style:none;padding-left:1.5rem}
@@ -23,9 +24,9 @@ p.row span+span{margin-left:2rem}
 <h1>Supply Order Form</h1>
 <p>Riverside Community Library, Main Street</p>
 <h2>1. Your details</h2>
-<table><tr><th scope="col">Name:</th><th scope="col">Ann Lee</th><th scope="col"></th><th scope="col"></th></tr><tr><td>Phone:</td><td>555 0142</td><td></td><td></td></tr><tr><td>Paid by:</td><td>☑ Check</td><td>☐ Cash</td><td>☐ Card</td></tr></table>
+<table><tbody><tr><td>Name:</td><td>Ann Lee</td><td></td><td></td></tr><tr><td>Phone:</td><td>555 0142</td><td></td><td></td></tr><tr><td>Paid by:</td><td>☑ Check</td><td>☐ Cash</td><td>☐ Card</td></tr></tbody></table>
 <h2>2. Items</h2>
-<table><tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Price</th></tr><tr><td>Copy paper, 500 sheets</td><td>12</td><td>$3.50</td></tr><tr><td>Blue pens, box of 10</td><td>4</td><td>$1.20</td></tr><tr><td>Printer ink, black</td><td>2</td><td>$9.00</td></tr><tr><td>Folders, letter size</td><td>25</td><td>$0.40</td></tr></table>
+<table><thead><tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Price</th></tr></thead><tbody><tr><th scope="row">Copy paper, 500 sheets</th><td>12</td><td>$3.50</td></tr><tr><th scope="row">Blue pens, box of 10</th><td>4</td><td>$1.20</td></tr><tr><th scope="row">Printer ink, black</th><td>2</td><td>$9.00</td></tr><tr><th scope="row">Folders, letter size</th><td>25</td><td>$0.40</td></tr></tbody></table>
 <h2>3. Before you send it</h2>
 <ul class="marks"><li>● Orders over $50 ship free.</li><li>● Allow five working days for delivery.</li><li>● Keep a copy of this form for your records.</li></ul>
 <p>Please return this form to the front desk or send it by mail. We will call you when your order arrives, usually within a week, and keep it for you for two weeks.</p>

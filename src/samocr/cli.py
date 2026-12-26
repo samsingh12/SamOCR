@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--to", help="write each file in these formats, comma separated: html, pdf (searchable: each page's picture with "
                         "the text under it), docx, xlsx (each table on its own sheet, then all the text), md, txt")
     parser.add_argument("--out", help="folder for the files --html and --to write (default: beside each input)")
-    parser.add_argument("--lang", default="en", help="language of the text, written into the web page (default: en)")
+    parser.add_argument("--lang", help="language of the text, written into the file (default: told from its words)")
     args = parser.parse_args(argv)
     formats = [f.strip().lower() for f in (args.to or "").split(",") if f.strip()]
     if args.html and "html" not in formats:

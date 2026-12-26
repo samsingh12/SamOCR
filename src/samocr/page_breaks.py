@@ -23,6 +23,7 @@ HEAD_PAGES = 0.65
 COUNT = re.compile(r"\bpage\s+\w+(\s+of\s+\w+)?|^\W*\d+\b|\b\d+\W*$", re.IGNORECASE)
 NUMBER = re.compile(r"\b\d+\b|\b[IVXLCDM]{2,}\b|\b[IVX](?=[.:]|\s*$)")
 CONTINUED = re.compile(r"\bcont(inued|inuing|['’]?d)?\b|\bcont\.", re.IGNORECASE)
+YEAR = re.compile(r"\b(19|20)\d\d\b")
 ENDED = re.compile(r"[.!?:;…][\"'”’)\]]*$")
 plain = lambda text: re.sub(r"\W+", "", text.lower())
 
@@ -112,6 +113,19 @@ def under(a: list, b: list) -> list[int] | None:
     return found if all(x < y for x, y in zip(found, found[1:])) else None
 
 
+def beside(a: list, b: list) -> bool:
+    """Whether the columns `b` are the columns `a` moved to another side of the page, as where a table goes on in the next column."""
+    if None in a or None in b:
+        return False
+    shift = b[0][0] - a[0][0]
+    return all(min(x1 + shift, y1) - max(x0 + shift, y0) >= COLUMN_OVERLAP * max(x1 - x0, y1 - y0) for (x0, x1), (y0, y1) in zip(a, b))
+
+
+def figures(row: list[str]) -> bool:
+    """Whether a row holds numbers other than years, as no heading row does."""
+    return any(re.search(r"\d", YEAR.sub("", text)) and not re.search(r"[^\W\d]{3}", text) for text in row[1:])
+
+
 def widened(cells: list[list[str]], spans: dict, at: list[int], n: int) -> tuple[list[list[str]], dict]:
     """The table on a grid of `n` columns, its columns at the places `at`."""
     rows = []
@@ -159,9 +173,11 @@ def longer(start: Block, last: Block, first: Block) -> list[Block] | None:
         upper, su, cu = compact(a[:again], {k: v for k, v in sa.items() if k[0] < again}, columns)
         a, sa, columns = compact(a[again:], {(r - again, c): v for (r, c), v in sa.items() if r >= again}, columns)
         before = replace(start, cells=upper, spans=su, columns=cu)
-        start = replace(start, cells=a, spans=sa, columns=columns, caption="", header=True)
+        start = replace(start, cells=a, spans=sa, columns=columns, caption="", header=1)
     n, m = len(columns), len(first.columns)
     at = under(columns, first.columns) if m <= n else under(first.columns, columns)
+    if at is None and m == n and not first.header and beside(columns, first.columns):
+        at = list(range(n))
     if at is None:
         return None
     if m <= n:
@@ -177,7 +193,7 @@ def longer(start: Block, last: Block, first: Block) -> list[Block] | None:
         if not alike(x, y):
             break
         heads += 1
-    if not heads and (one_cell(a[0]) and one_cell(b[0]) or start.header and first.header and all(first.cells[0])) or heads == len(b):
+    if not heads and (one_cell(a[0]) and one_cell(b[0]) or start.header and first.header and all(first.cells[0]) and not figures(first.cells[0])) or heads == len(b):
         return None
     b = b[heads:]
     sb = {(r - heads, c): s for (r, c), s in sb.items() if r >= heads}
@@ -186,7 +202,7 @@ def longer(start: Block, last: Block, first: Block) -> list[Block] | None:
         a[-1] = [joined([Line(x, last.box, 1.0), Line(y, first.box, 1.0)]) if x and y else x or y for x, y in zip(a[-1], b[0])]
         b, sb = b[1:], {(r - 1, c): s for (r, c), s in sb.items() if r >= 1}
     whole = replace(start, cells=a + b, spans={**sa, **{(r + len(a), c): s for (r, c), s in sb.items()}}, lines=start.lines + first.lines,
-                    columns=sides)
+                    columns=sides, marks=start.marks + first.marks)
     return [before, whole] if before else [whole]
 
 

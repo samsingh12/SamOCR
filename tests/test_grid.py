@@ -1,8 +1,8 @@
 import numpy as np
 from PIL import Image, ImageDraw
 
-from samocr.grid import cells, filled, grids
-from samocr.html import document, layout
+from samocr.grid import Grid, cells, filled, grids, mended, pale, rules, with_bands
+from samocr.html import document, layout, through_edges
 from samocr.pipeline import Line, Word
 
 
@@ -131,3 +131,71 @@ def test_grain_and_a_shaded_box_make_no_grid():
 def test_a_drawn_grid_is_not_faint():
     gray, _ = drawn()
     assert [g.faint for g in grids(gray, 30)] == [False]
+
+
+def banded():
+    image = Image.new("L", (900, 420), 255)
+    pen = ImageDraw.Draw(image)
+    ys, xs = [100, 160, 220, 280], [50, 300, 550, 800]
+    pen.rectangle([50, 50, 800, 100], fill=40)
+    for x in range(330, 520, 18):
+        pen.rectangle([x, 63, x + 11, 87], fill=250)
+    for y in ys[1:]:
+        pen.line([(xs[0], y), (xs[-1], y)], fill=0, width=2)
+    for x in xs:
+        pen.line([(x, 100), (x, ys[-1])], fill=0, width=2)
+    texts = [("Fees", 425, 75)] + [(f"{r}{c}", x, y) for r, y in enumerate((130, 190, 250)) for c, x in enumerate((175, 425, 675))]
+    return np.asarray(image), [word(t, x, y) for t, x, y in texts]
+
+
+def test_the_strips_between_light_letters_on_a_band_are_no_lines():
+    gray, _ = banded()
+    assert sorted(round(x) for x, _, _ in rules(gray, 30)[1]) == [50, 300, 550, 800]
+
+
+def test_a_title_on_a_band_is_a_row_of_the_table_below_it():
+    grid = Grid((50, 50, 800, 280), [100, 160, 220, 280], [50, 300, 550, 800], [(y, 50, 800) for y in (160, 220, 280)],
+                [(x, 100, 280) for x in (50, 300, 550, 800)])
+    _, lines = banded()
+    text, spans = cells(with_bands(grid, lines, 30), lines, 30)
+    assert text == [["Fees", "", ""], ["00", "01", "02"], ["10", "11", "12"], ["20", "21", "22"]] and spans == {(0, 0): (1, 3)}
+    assert with_bands(grid, lines[1:], 30) is grid
+
+
+def test_a_line_that_runs_over_a_column_edge_joins_its_cells():
+    parts = [Word("Company", (200, 90, 296, 114), 0.99), Word("details", (304, 90, 400, 114), 0.99)]
+    line = Line("Company details", (200, 90, 400, 114), 0.99, words=parts)
+    assert through_edges([line], [50, 300, 550], [80, 120, 160], 30) == {(0, 0)}
+    apart = [parts[0], Word("details", (330, 90, 426, 114), 0.99)]
+    assert through_edges([Line("Company details", (200, 90, 426, 114), 0.99, words=apart)], [50, 300, 550], [80, 120, 160], 30) == set()
+
+
+def test_figures_in_two_rows_stay_apart_where_the_line_between_them_is_missed():
+    rows = [(y, x0, x1) for y in (50, 110, 170, 230) for x0, x1 in ((50, 300), (300, 550)) if (y, x0) != (170, 50)]
+    grid = Grid((50, 50, 550, 230), [50, 110, 170, 230], [50, 300, 550], rows, [(x, 50, 230) for x in (50, 300, 550)])
+    texts = [("Degrees", "Weight", 80), ("12", "1.235E-06", 140), ("13", "1.201E-06", 200)]
+    lines = [Line(t, (x, y - 12, x + 90, y + 12), 0.99) for a, b, y in texts for t, x in ((a, 80), (b, 330))]
+    assert cells(grid, lines, 30) == ([["Degrees", "Weight"], ["12", "1.235E-06"], ["13", "1.201E-06"]], {})
+    lines[2] = Line("Twelve", lines[2].box, 0.99)
+    assert cells(grid, lines, 30)[1] == {(1, 0): (2, 1)}
+
+
+def test_a_pale_line_is_seen_along_text_that_stands_close_to_it():
+    page = np.clip(245 + np.random.default_rng(3).normal(0, 2, (500, 900)), 0, 255).astype(np.uint8)
+    for y in (50, 130, 210, 290):
+        page[y - 1:y + 2, 50:801] = 205
+    for x in range(52, 170, 10):
+        page[185:205, x:x + 4] = 20
+    assert [(round(y), x0, x1) for y, x0, x1 in pale(page, 30, [], 4.0)] == [(y, 50, 801) for y in (50, 130, 210, 290)]
+
+
+def test_a_pale_line_ends_where_it_is_no_longer_drawn():
+    image = Image.new("L", (900, 200), 245)
+    ImageDraw.Draw(image).line([(200, 100), (700, 100)], fill=205, width=2)
+    (_, x0, x1), = pale(np.asarray(image), 30, [], 4.0)
+    assert abs(x0 - 200) <= 3 and abs(x1 - 700) <= 3
+
+
+def test_pieces_of_a_broken_line_are_one_line():
+    lines = mended([(100.0, 50, 300), (100.5, 306, 700), (160.0, 50, 300), (100.0, 760, 900)], 9)
+    assert [(round(y), x0, x1) for y, x0, x1 in lines] == [(100, 50, 700), (160, 50, 300), (100, 760, 900)]

@@ -1,12 +1,14 @@
 {
- "detector.pt": "3b60a0241a9a14005b171b9fc9003a5b2919ee56a950b0f62445a5cad8da15f3",
- "recognizer.pt": "a2518990d6aaaf4f72375a02090e8942ad64572efc0a2f2b142925527c8af6a3",
- "char_counts.npz": "e3284dabfd88626bf5fa5896d2f617bf28aa84821c48970a48a36d0b44e2e3bf",
- "words.npz": "508bc4c503e53a68eb5a4f20030266022c9bc0da92a08162be8587abce75f913",
+ "detector.pt": "52857ad53c46469b66584414ab6d4bdad43fff9069753dea7bd5d9b3346b353f",
+ "recognizer.pt": "be23012b8914f955d7a92f93421138770b38e54e0df6e85a6f538fee0f24c03e",
+ "recognizer_tall.pt": "e91e371e19a5aed164a761a68399fa81ed0b88fb88aea8497d07139bb19eddb4",
+ "char_counts.npz": "f309c3216f5cfb3647115dafa691f798ee946255fa653881a041907078606c66",
+ "words.npz": "6c8e8718b4e69ff06adde95bc655fc361eb610d04d8f9eda274861c11071ba02",
  "edges.pt": "cf9af5ff87410db284c060ff2069df27f510f9f2b47abddb394dec8a518b8945",
- "recognizer_light.pt": "4e1a6fbc34e401fc01b1a49ab5e3027f5c4574cbb28d5bf061381f3ed8228e1a",
- "recognizer_large.pt": "e50f409218d3a3cf90b5d453bcd21d1097fb7c5a0eabfca06df1f3588cf34c7a",
+ "recognizer_light.pt": "b2c795ef11c96c0caf6c541fbff4f10592578b4000078ded542ee8dd3c2b4c61",
+ "recognizer_large.pt": "42ad59f7db1f9d1feecfb3e83a8f2b546ec2d6b817376b604779bd95af0ea6b6",
+ "recognizer_large_tall.pt": "04cb7bbfc44352ef94783edad7605e08978e535f1ff1ef3d58bad819f7d452d1",
  "roles.pt": "bcf299b4f3986faa43e54cb1a69b1f304bb8178054b6fe4f0a01643816e15fff",
- "tables.pt": "44eacfdf0680545572b775fda68b630f10c5ec0a3a4a5b72590481a9fe7ec630",
+ "tables.pt": "5ef32140cc4415f3133953ecacb318c4c7854992c0e7e872022a26f500a5aeff",
  "lines.pt": "91f715ecbc87feccd890d69b7a20e04a3e1196fdbcaee72b77141734ff00d0e6"
 }
