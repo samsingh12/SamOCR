@@ -25,7 +25,7 @@ from samocr.page_breaks import joined, letterheads, mended
 from samocr.pipeline import OCR, PAGE_LENGTH, PDF_DPI, Line, corners, image_dpi, turn, turn_back
 from samocr.roles import NAMES, Roles, own_tables, share, shares
 from samocr.table_marks import only_dots, regions, with_dashes
-from samocr.table_heads import head_count, join_heads, reach_down
+from samocr.table_heads import head_count, join_heads, reach_down, units_rows
 from samocr.table_net import grid_look, load as load_tables, second_look, section_chances, structure, table_lines, tables_among
 
 BULLETED = re.compile(r"[•▪◦●○■►▸‣⁃∙]\s*\w")
@@ -44,6 +44,7 @@ SIGNS = {"$", "€", "£", "¥", "%"}
 NO_DOLLAR = re.compile(r"(?:([58])|[Ss§])[.,]? (?=\(?\d[\d,]*(?:\.\d+)?\)?%?$|[-–—]$)")
 SURELY_DOLLAR = re.compile(r"5[.,]? (?=\d{1,3}(?:,\d{3})+(?:\.\d+)?$|\d+\.\d+$)")
 MOVE_DOLLARS = True
+UNITS_ROWS = True
 TRAILING_DOLLAR = re.compile(r"(.*\d.*?)\s+\$")
 AMOUNT_START = re.compile(r"[\d(.\-–—]")
 CLAUSE_NUMBER = re.compile(r"\d{1,2}(\.\d{1,2})+\.?|(\d{1,2}|[a-z]|[ivx]{1,4})[.)]|\((\d{1,2}|[a-z]|[ivx]{1,4})\)|[•▪●○◦–-]")
@@ -121,6 +122,8 @@ ROLE_NOT_HEADING = 0.05
 ROLE_TABLE = 0.4
 ROLE_KEEP_TABLE = 0.2
 SPLIT_GAP = 0.8
+SPLIT_REPEATS = 2
+CLOSING_ROW = re.compile(r"(?i)\W*totals?\b")
 NOTE_SURE = 0.5
 CAPTION_SIDE = 3.0
 LED_NUMBER = re.compile(r"[.…·․‥_]{3,}(\w{1,5})")
@@ -130,6 +133,8 @@ ENTRY_NUMBER = re.compile(r"(?i)\(?(?:\d{1,3}(?:\.\d{1,3}){0,4}|[a-z]|[ivx]{1,6}
 CONTENTS_ROWS = (8, 4)
 CONTENTS_PAGED = 0.6
 CONTENTS_ODD = 0.1
+CONTENTS_HEADED = 1
+PAGE_HEAD = re.compile(r"(?i)\W*pages?(?:\s+(?:no\.?|number))?\W*")
 HEADS_APART = 2.0
 ROLES_FILE = "roles.pt"
 LINES_FILE = "lines.pt"
@@ -503,7 +508,10 @@ def last_words(rows: list[list[Line]]) -> bool:
 
 
 def split_repeats(rows: list[list[Line]]) -> list[list[list[Line]]]:
-    """An area cut where a header row of its first table comes again after a wider gap: tables of one form, one under the other."""
+    """An area cut where a header row of its first table comes again after a wider gap: tables of one form, one under the other.
+    With SPLIT_REPEATS 2 only after a row of totals, which closes a table; otherwise the parts are sections of one table."""
+    if not SPLIT_REPEATS:
+        return [rows]
     key = lambda row: [re.sub(r"\W", "", re.sub(r"\d", "0", line.text.lower())) for line in row]
     keys = [key(row) for row in rows]
     gaps = [top(b) - bottom(a) for a, b in zip(rows, rows[1:])]
@@ -513,7 +521,9 @@ def split_repeats(rows: list[list[Line]]) -> list[list[list[Line]]]:
     for k in range(3, len(rows) - 1):
         for h in range(3):
             start = k - h
-            if start - cuts[-1] >= 3 and keys[k] == keys[h] and (len(keys[k]) > 1 or len(keys[k][0]) > 7) and gaps[start - 1] > max(2 * usual, usual + 0.6 * size):
+            closed = SPLIT_REPEATS < 2 or bool(CLOSING_ROW.match(rows[start - 1][0].text))
+            if start - cuts[-1] >= 3 and keys[k] == keys[h] and (len(keys[k]) > 1 or len(keys[k][0]) > 7) and gaps[start - 1] > max(2 * usual, usual + 0.6 * size) \
+                    and closed:
                 cuts.append(start)
                 break
     return [rows[a:b] for a, b in zip(cuts, cuts[1:] + [len(rows)])]
@@ -831,8 +841,20 @@ def page_number(text: str) -> tuple[int, int] | None:
     return 0, sum(-a if a < b else a for a, b in zip(values, [*values[1:], 0]))
 
 
+def headed(run: list[list[Line]]) -> bool:
+    """A run whose first row is a lone column heading such as "Page" standing over the page numbers of the rows below."""
+    if len(run) < 2 or len(run[0]) != 1 or not PAGE_HEAD.fullmatch(run[0][0].text):
+        return False
+    x0, _, x1, _ = run[0][0].box
+    ends = [row[-1].box for row in run[1:] if len(row) > 1 and page_number(row[-1].text)]
+    return bool(ends) and 2 * sum(b[0] < x1 and b[2] > x0 for b in ends) >= len(ends)
+
+
 def contents(run: list[list[Line]], named: bool) -> list[list[Line]] | None:
-    """The entries of a list of contents, whose rows end in page numbers that never go down; None for any other table."""
+    """The entries of a list of contents, whose rows end in page numbers that never go down; None for any other table, and for contents
+    laid out as a table with a heading such as "Page" over the page numbers."""
+    if CONTENTS_HEADED and headed(run):
+        return None
     pages = [page_number(row[-1].text) if len(row) > 1 else None for row in run]
     known = [p for p in pages if p]
     if len(known) < CONTENTS_ROWS[named] or len(known) < CONTENTS_PAGED * len(run) or len(set(known)) < 3:
@@ -1541,6 +1563,8 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
             if made is None:
                 table.cells, table.spans = join_heads(table.cells, table.spans, boxes, drawn[0])
                 table.spans = reach_down(table.cells, table.spans, head_count(table.cells))
+            if UNITS_ROWS:
+                table.cells, table.spans = units_rows(table.cells, table.spans, heads if made is not None else head_count(table.cells))
             blocks.append(table)
             k = end
             continue

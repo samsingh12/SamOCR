@@ -27,6 +27,15 @@ def test_other_tables_are_no_contents():
     assert contents(rows(*[(f"Item {k}", str(3 * k)) for k in range(5)]), False) is None
 
 
+def test_contents_under_a_page_heading_stay_a_table():
+    entries = [(f"Note {k} Segment information", str(200 + 3 * k)) for k in range(9)]
+    head = [Line("Page", (100.0, -30.0, 190.0, -10.0), 0.99)]
+    assert contents([head] + rows(*entries), True) is None
+    elsewhere = [Line("Page", (0.0, -30.0, 60.0, -10.0), 0.99)]
+    assert contents([elsewhere] + rows(*entries), True) is not None
+    assert contents(rows(*entries), True) is not None
+
+
 def with_words(y, *words):
     held, x = [], 100.0
     for text in words:

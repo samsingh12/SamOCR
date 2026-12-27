@@ -138,6 +138,18 @@ def test_unsure_lines_are_left_out_and_page_numbers_kept():
     assert not unsure(page_number, 2000) and unsure(number_mid_page, 2000)
 
 
+def test_unsure_runs_of_words_and_rule_rows_are_left_out_but_marks_and_figures_kept():
+    from samocr.pipeline import Line, unsure
+    background = Line("the with was test one", (0, 900, 600, 930), 0.5)
+    dash_cell = Line("-", (500, 900, 520, 930), 0.5)
+    rule_row = Line("- - - - - - - - - -", (0, 950, 600, 970), 0.9)
+    em_dashes = Line("— — —", (300, 990, 600, 1020), 0.5)
+    assert unsure(background, 2000) and not unsure(dash_cell, 2000) and unsure(rule_row, 2000) and not unsure(em_dashes, 2000)
+    assert not unsure(Line("Total due", (0, 1100, 300, 1130), 0.65), 2000)
+    assert unsure(Line("- - - - - P - -", (0, 1050, 400, 1080), 0.9), 2000) and not unsure(Line("- - 5,000", (0, 1050, 300, 1080), 0.9), 2000)
+    assert not unsure(Line("2.06 11 h", (0, 1200, 300, 1230), 0.5), 2000) and unsure(Line("2.06 11 h", (0, 1200, 300, 1230), 0.3), 2000)
+
+
 def test_numbers_at_the_edges_that_a_second_reading_finds_no_digit_in_are_left_out():
     class Second:
         def __init__(self, texts):
@@ -313,3 +325,35 @@ def test_a_grain_of_dirt_is_not_a_digit():
     read = [("2", 0.5), ("-", 0.6), ("1", 0.6), (".", 0.5), ("A line of its own", 0.99)]
     assert specks(page, boxes, read) == {0}
     assert specks(page, boxes, [("2", 0.95), *read[1:]]) == set()
+
+
+class LoneReader:
+    def __init__(self, text: str):
+        self.text, self.seen = text, []
+
+    def read(self, images):
+        self.seen += [im.shape for im in images]
+        return [(self.text, 0.9, P.Glyphs(self.text, np.array([im.shape[1] / 2]), np.array([0.9]), np.zeros(im.shape[1], bool)))
+                for im in images]
+
+
+def test_a_short_crop_read_as_nothing_is_read_again_with_white_paper():
+    crop = np.full((30, 24), 170, np.uint8)
+    crop[6:24, 8:16] = 60
+    white = P.whitened(crop)
+    assert white.shape == (30, 24 + 2 * round(P.LONE_MARGIN * 30))
+    assert white[0, 0] == 255 and white[10, 15 + 10] == 0
+    nothing = ("", 0.0, P.Glyphs("", np.zeros(0), np.zeros(0), np.zeros(24, bool)))
+    wide = np.full((30, 90), 170, np.uint8)
+    reader = LoneReader("0")
+    read = P.OCR.lone_again(type("Page", (), {"recognizer": reader})(), [crop, wide], [nothing, nothing])
+    assert reader.seen == [white.shape]
+    assert read[0][0] == "0" and abs(float(read[0][2].centers[0]) - 12) < 1e-6
+    assert read[1][0] == ""
+
+
+def test_letters_from_a_second_reading_of_a_short_crop_are_not_kept():
+    crop = np.full((30, 24), 170, np.uint8)
+    nothing = ("", 0.0, P.Glyphs("", np.zeros(0), np.zeros(0), np.zeros(24, bool)))
+    read = P.OCR.lone_again(type("Page", (), {"recognizer": LoneReader("eth")})(), [crop], [nothing])
+    assert read[0][0] == ""

@@ -28,6 +28,12 @@ MARGIN = 0.25
 MIN_TILT = 1.0
 TURNS = 4
 UNSURE_BELOW = 0.4
+UNSURE_WORDS = 0.6
+UNSURE_DIGITS = 0.35
+RULE_ROW = re.compile(r"[\s\-_=.*~·:]+")
+RULE_MARKS = 8
+RULE_WORDS = 4
+RULE_SHARE = 0.8
 SURE_WORD = 0.99
 FOLIO_EDGE = 0.1
 FOLIO_LENGTH = 6
@@ -58,6 +64,13 @@ SPECK = 0.15
 SPECK_INK = 0.02
 SPECK_LENGTH = 3
 SPECK_SURE = 0.9
+LONE_AGAIN = True
+LONE_WIDE = 2.0
+LONE_MARGIN = 0.5
+LONE_DARK = 1
+LONE_PAPER = 70
+LONE_TEXT = re.compile(r"\d{1,2}")
+LONE_SURE = 0.5
 
 Point = tuple[float, float]
 
@@ -251,8 +264,23 @@ def dollar_signs(lines: list[Line]) -> list[Line]:
     return out
 
 
+def wordy(text: str) -> bool:
+    """Two or more words with letters and few digits, the shape of what is read off a patterned or blurred background."""
+    marks = [c for c in text if c.isalnum()]
+    return len(text.split()) > 1 and any(c.isalpha() for c in marks) and sum(c.isdigit() for c in marks) <= UNSURE_DIGITS * len(marks)
+
+
+def dashed(text: str) -> bool:
+    """A rule printed as short dashes with spaces between them, as on receipts."""
+    words = text.split()
+    return len(words) >= RULE_WORDS and sum(set(w) <= {"-"} for w in words) >= RULE_SHARE * len(words)
+
+
 def unsure(line: Line, height: int) -> bool:
-    if line.confidence >= UNSURE_BELOW or any(word.confidence >= SURE_WORD for word in line.words):
+    if RULE_ROW.fullmatch(line.text) and sum(line.text.count(c) for c in "-_=") >= RULE_MARKS or dashed(line.text):
+        return True
+    below = UNSURE_WORDS if wordy(line.text) else UNSURE_BELOW
+    if line.confidence >= below or any(word.confidence >= SURE_WORD for word in line.words):
         return False
     _, y0, _, y1 = line.box
     folio = (y1 < FOLIO_EDGE * height or y0 > (1 - FOLIO_EDGE) * height) and len(line.text) <= FOLIO_LENGTH
@@ -283,6 +311,14 @@ def specks(page: np.ndarray, boxes: list[Box], read: list[tuple]) -> set[int]:
     height = float(np.median([box[3] - box[1] for box in boxes]))
     return {i for i, (text, confidence, *_) in enumerate(read) if confidence < SPECK_SURE and len(text.strip()) <= SPECK_LENGTH
             and (not text.strip() or any(c.isalnum() for c in text)) and speck(page, boxes[i], height)}
+
+
+def whitened(crop: np.ndarray) -> np.ndarray:
+    """A short crop as the lone marks were practised: paper white, the darkest ink black, white at both ends."""
+    lo, hi = np.percentile(crop, LONE_DARK), np.percentile(crop, LONE_PAPER)
+    out = (np.clip((crop.astype(np.float32) - lo) / max(1.0, hi - lo), 0, 1) * 255).astype(np.uint8)
+    side = round(LONE_MARGIN * crop.shape[0])
+    return np.pad(out, ((0, 0), (side, side)), constant_values=255)
 
 
 def to_gray(image: np.ndarray | Image.Image) -> np.ndarray:
@@ -451,6 +487,19 @@ class OCR:
             out.append((text, confidence, polygon, words))
         return out, replaced
 
+    def lone_again(self, crops: list[np.ndarray], read: list[tuple]) -> list[tuple]:
+        """Short crops read as nothing, read again whitened: a lone 0 or 1 on grey paper."""
+        again = [i for i, (crop, r) in enumerate(zip(crops, read)) if not r[0].strip() and crop.shape[1] <= LONE_WIDE * crop.shape[0]]
+        if not again:
+            return read
+        read = list(read)
+        for i, (text, confidence, glyphs) in zip(again, self.recognizer.read([whitened(crops[i]) for i in again])):
+            if LONE_TEXT.fullmatch(text.strip()) and confidence >= LONE_SURE:
+                old, side = read[i][2], round(LONE_MARGIN * crops[i].shape[0])
+                centers = np.clip((glyphs.centers * glyphs.scale - side) / old.scale, 0, max(0, len(old.ink) - 1))
+                read[i] = (text, confidence, Glyphs(text, centers, glyphs.probs, old.ink, old.scale))
+        return read
+
     def decoration(self, crops: list[np.ndarray], boxes: list[Box], read: list[tuple], height: int) -> tuple[set[int], dict[int, str]]:
         if self.edges is None:
             return set(), {}
@@ -503,6 +552,8 @@ class OCR:
         if not crops and not self.turns:
             return []
         read = self.recognizer.read(crops) if crops else []
+        if LONE_AGAIN and crops:
+            read = self.lone_again(crops, read)
         drop, trim = self.decoration(crops, boxes, read, page.shape[0]) if crops else (set(), {})
         drop |= specks(page, boxes, read)
         texts = [trim.get(i, text) for i, (text, *_) in enumerate(read)]

@@ -36,6 +36,11 @@ def test_a_box_beside_others_is_written_before_its_word():
     assert mark("Male", (95, 115, 160, 150), [square]) == EMPTY + " Male"
 
 
+def test_the_loop_of_a_digit_is_not_a_box_before_its_word():
+    square = {"box": (98, 125, 108, 135), "checked": False, "twin": True}
+    assert mark("89.100", (95, 115, 190, 152), [square]) == "89.100"
+
+
 def test_a_box_sign_is_followed_by_one_space():
     square = {"box": (60, 120, 88, 148), "checked": False, "twin": True}
     assert mark(" Male", (95, 115, 160, 150), [square]) == EMPTY + " Male"
@@ -93,3 +98,10 @@ def test_double_and_thick_borders_are_not_ticks():
 def test_no_box_under_the_sign_gives_no_state():
     assert look(np.full((200, 300), 255, np.uint8), 140, 100, 50) is None
     assert look(page_with_one_box("empty"), 40, 100, 50) is None
+
+
+def test_the_holes_of_letters_beside_each_other_are_no_boxes():
+    hole = {"box": (144, 110, 157, 123), "checked": False, "twin": True}
+    assert mark("Total Rp. 0", (0, 100, 220, 132), [hole]) == "Total Rp. 0"
+    box = {"box": (102, 104, 126, 128), "checked": False, "twin": True}
+    assert mark("Paid O", (0, 100, 120, 132), [box]) == "Paid " + EMPTY

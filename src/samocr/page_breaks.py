@@ -20,6 +20,9 @@ HEAD_BLOCKS = 5
 HEAD_SHIFT = 0.02
 HEAD_LETTERS = 12
 HEAD_PAGES = 0.65
+LABEL_ROWS = 3
+LABEL_WORDS = 10
+LABEL_GAP = 1.2
 COUNT = re.compile(r"\bpage\s+\w+(\s+of\s+\w+)?|^\W*\d+\b|\b\d+\W*$", re.IGNORECASE)
 NUMBER = re.compile(r"\b\d+\b|\b[IVXLCDM]{2,}\b|\b[IVX](?=[.:]|\s*$)")
 CONTINUED = re.compile(r"\bcont(inued|inuing|['’]?d)?\b|\bcont\.", re.IGNORECASE)
@@ -58,13 +61,16 @@ def mended(pages: list[list[Block]], words: dict | None = None) -> tuple[list[li
             open_ = None
             continue
         if open_ is not None:
-            at, start, last = open_
-            first, whole = flow[0], None
-            if start.kind == "table" and first.kind == "table" and last.box[3] >= LOW * low:
-                made = longer(start, last, first)
-                if made:
-                    whole = made[-1]
-                    out[at] = [x for b in out[at] for x in (made if b is start else [b])]
+            at, start, last, own, below = open_
+            first, whole, gone = flow[0], None, []
+            if start.kind == "table" and last.box[3] >= LOW * low:
+                lead = (first, []) if first.kind == "table" else head_labels(flow)
+                if lead is not None:
+                    first, above = lead
+                    made = longer(start, last, with_rows(first, above, True))
+                    if made:
+                        whole, gone = made[-1], above
+                        out[at] = [x for b in out[at] if not any(b is y for y in below) for x in (made if b is own else [b])]
             elif start.kind in ("p", "li"):
                 first = next((b for b in flow[:3] if b.kind != "figure"), first)
                 if first.kind == "p" and runs_on(start, first):
@@ -72,16 +78,95 @@ def mended(pages: list[list[Block]], words: dict | None = None) -> tuple[list[li
             if whole is not None:
                 if start.kind != "table":
                     out[at] = [whole if b is start else b for b in out[at]]
-                out[k] = [b for b in blocks if b is not first]
-                if first is flow[0]:
+                taken = [first, *gone]
+                out[k] = [b for b in blocks if not any(b is y for y in taken)]
+                if flow[0] is first or gone:
                     on.add(k)
-                flow = [b for b in flow if b is not first]
+                flow = [b for b in flow if not any(b is y for y in taken)]
                 if not flow:
-                    open_ = at, whole, first
+                    open_ = at, whole, first, whole, []
                     continue
-        tail = next((b for b in reversed(flow) if not b.note), flow[-1])
-        open_ = k, tail, tail
+        body = [b for b in flow if not b.note] or flow
+        found = tail_labels(body) if body[-1].kind != "table" else None
+        if found is not None:
+            table, under_it = found
+            open_ = k, with_rows(table, under_it, False), under_it[-1], table, under_it
+        else:
+            open_ = k, body[-1], body[-1], body[-1], []
     return out, on
+
+
+def label(b: Block) -> bool:
+    """A line that names the rows of a table (one line of a few words, without figures, years aside, or a sentence's end), or a row of
+    pieces side by side that the page's layout left out of its table."""
+    text = b.text.strip()
+    if b.kind == "row":
+        return len(b.lines) > 1 and not b.note
+    return (b.kind in ("p", "h") and len(b.lines) == 1 and not b.note and 0 < len(text.split()) <= LABEL_WORDS
+            and not re.search(r"\d", YEAR.sub("", text)) and not re.search(r"[.!?]$", text))
+
+
+def as_row(x: Block, table: Block) -> list[str]:
+    """The cells of the label or row `x` in the columns of `table`: a label in the first column, the pieces of a row each in the column
+    that holds its middle or stands nearest."""
+    n = len(table.cells[0])
+    known = [c for c, side in enumerate(table.columns) if side is not None]
+    if x.kind != "row" or len(table.columns) != n or not known:
+        return [x.text.strip()] + [""] * (n - 1)
+    row = [""] * n
+    for line in x.lines:
+        mid = (line.box[0] + line.box[2]) / 2
+        c = min(known, key=lambda c: max(table.columns[c][0] - mid, mid - table.columns[c][1], 0.0))
+        row[c] = f"{row[c]} {line.text.strip()}".strip()
+    return row
+
+
+def near(upper: Block, lower: Block, table: Block, line: Block) -> bool:
+    """Whether `lower` follows `upper` closely, the label line `line` (one of them) within the width of `table`."""
+    tall = line.box[3] - line.box[1]
+    return lower.box[1] - upper.box[3] <= LABEL_GAP * tall and line.box[0] >= table.box[0] - tall and line.box[2] <= table.box[2] + tall
+
+
+def tail_labels(body: list[Block]) -> tuple[Block, list[Block]] | None:
+    """The page's last table and the label lines close under it that end the page, as where a page break falls between a table's rows."""
+    labels: list[Block] = []
+    for b in reversed(body):
+        if b.kind == "table":
+            break
+        if len(labels) == LABEL_ROWS or not label(b):
+            return None
+        labels.insert(0, b)
+    else:
+        return None
+    return (b, labels) if labels and b.cells and all(near(u, x, b, x) for u, x in zip([b, *labels], labels)) else None
+
+
+def head_labels(flow: list[Block]) -> tuple[Block, list[Block]] | None:
+    """The page's first table and the label lines close over it that start the page."""
+    labels: list[Block] = []
+    for b in flow:
+        if b.kind == "table":
+            break
+        if len(labels) == LABEL_ROWS or not label(b):
+            return None
+        labels.append(b)
+    else:
+        return None
+    return (b, labels) if labels and b.cells and all(near(x, d, b, x) for x, d in zip(labels, [*labels[1:], b])) else None
+
+
+def with_rows(table: Block, labels: list[Block], before: bool) -> Block:
+    """The table with each label line or left-out row as a row of its own."""
+    if not labels:
+        return table
+    rows = [as_row(x, table) for x in labels]
+    lines = [line for x in labels for line in x.lines]
+    box = (min(b.box[0] for b in (table, *labels)), min(b.box[1] for b in (table, *labels)), max(b.box[2] for b in (table, *labels)),
+           max(b.box[3] for b in (table, *labels)))
+    if before:
+        return replace(table, cells=rows + table.cells, spans={(r + len(rows), c): s for (r, c), s in table.spans.items()}, lines=lines + table.lines,
+                       box=box, header=0)
+    return replace(table, cells=table.cells + rows, lines=table.lines + lines, box=box)
 
 
 def runs_on(a: Block, b: Block) -> bool:
@@ -193,7 +278,8 @@ def longer(start: Block, last: Block, first: Block) -> list[Block] | None:
         if not alike(x, y):
             break
         heads += 1
-    if not heads and (one_cell(a[0]) and one_cell(b[0]) or start.header and first.header and all(first.cells[0]) and not figures(first.cells[0])) or heads == len(b):
+    if not heads and (one_cell(a[0]) and one_cell(b[0]) and not b[0][0].rstrip().endswith(":") or start.header and first.header and all(first.cells[0])
+                      and not figures(first.cells[0])) or heads == len(b):
         return None
     b = b[heads:]
     sb = {(r - heads, c): s for (r, c), s in sb.items() if r >= heads}
@@ -213,6 +299,8 @@ def cut_row(a: list[list[str]], sa: dict, b: list[list[str]], sb: dict) -> bool:
     if not filled or any(r + h >= len(a) for (r, _), (h, _) in sa.items()) or any(r == 0 for r, _ in sb):
         return False
     if all(row[c].lstrip("(\"'“‘")[:1].islower() for c in filled) and any(end[c] for c in filled):
+        return True
+    if end[0].strip() and not any(text.strip() for text in end[1:]) and not end[0].rstrip().endswith(":") and row[0].lstrip("(\"'“‘")[:1].islower():
         return True
     others = [r[0] for r in a[1:]] + [r[0] for r in b[1:]]
     return not row[0].strip() and len(others) >= 4 and all(text.strip() for text in others)

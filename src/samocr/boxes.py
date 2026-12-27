@@ -27,6 +27,7 @@ TICKED, EMPTY, OWN = "\u2611", "\u2610", "\ue000"
 OWNED = {ord(c): OWN for c in "\u2610\u25a1\u2611\u2612"}
 SIGNS = set("\ue000\u25a1\u2610\u2611\u2612\u25a0\u53e3\u56fd\u56fe\u5188\u5708\u56de\ufffd")
 NEAR = 3
+LEAD_SIDE = 0.45
 LOOK_SIZE = 24
 LOOK_SIDES = (0.3, 2.2)
 LOOK_SHAPE = (0.5, 2.0)
@@ -172,7 +173,7 @@ def place(text: str, box: tuple[float, ...], found: dict) -> tuple[int, int, str
                 while b < len(text) and text[b] in SIGNS:
                     b += 1
                 return a, b, ""
-    if not found.get("twin"):
+    if not found.get("twin") or s < LEAD_SIDE * (box[3] - box[1]):
         return None
     reach = NEAR + s / width * len(text)
     for a, b in sorted(tokens(text), key=lambda t: abs(t[0] - at)):
@@ -180,7 +181,7 @@ def place(text: str, box: tuple[float, ...], found: dict) -> tuple[int, int, str
             break
         if b - a <= 2 and set(text[a:b]) <= JUNK:
             return a, b, ""
-    if middle < box[0] + 2 * s:
+    if middle < box[0] + 2 * s and s >= LEAD_SIDE * (box[3] - box[1]):
         return 0, 0, " "
     return None
 

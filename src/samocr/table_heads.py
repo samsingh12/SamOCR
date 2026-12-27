@@ -11,6 +11,7 @@ MOST_ROWS = 8
 OPEN_COLUMN = 0.3
 GROUPED = 0.9
 YEAR = re.compile(r"(?:(?:fy|fiscal)\s?)?['’]?(?:19|20)\d\d\s?[a-z*†]?|(?:\d{1,2}/){1,2}(?:19|20)?\d\d", re.I)
+UNITS = re.compile(r"\b(?:millions?|thousands?|billions?)\b", re.I)
 VALUE = re.compile(r"[-–—(+~<>≤≥$€£¥S ]*[\d.,][\d.,\s]*(?:[)%x*†‡a-c]|\(\w\)|\s)*|[-–—]+|n/?[am]|nm", re.I)
 
 
@@ -124,6 +125,37 @@ def join_heads(grid: list[list[str]], spans: Spans, boxes: dict[tuple[int, int],
             size[(0, c)] = (heads, 1)
     out.update({k: v for k, v in size.items() if v != (1, 1)})
     return grid, out
+
+
+def units(text: str) -> bool:
+    return len(text) <= 60 and bool(UNITS.search(text)) and not any(ch.isdigit() for ch in text)
+
+
+def units_rows(grid: list[list[str]], spans: Spans, heads: int) -> tuple[list[list[str]], Spans]:
+    """A header row that only says the units, like "(in millions)", stands over every column of values beside it, but not over columns of percentages with a heading of their own reaching down to it."""
+    n = len(grid[0]) if grid else 0
+    if n < 3:
+        return grid, spans
+    out, grid = dict(spans), [list(row) for row in grid]
+    share = [2 * sum(row[c].strip().endswith("%") for row in grid[heads:]) > sum(bool(row[c].strip()) for row in grid[heads:]) for c in range(n)]
+    for r in range(min(heads, MOST_ROWS)):
+        cells = [c for c in range(1, n) if grid[r][c].strip()]
+        if len(cells) != 1 or grid[r][0].strip() or not units(grid[r][cells[0]]):
+            continue
+        down = {c for (a, b), (h, w) in out.items() if a < r < a + h for c in range(b, b + w)}
+        text, first, last = grid[r][cells[0]], cells[0], cells[0]
+        while first > 1 and not (share[first - 1] and first - 1 in down):
+            first -= 1
+        while last < n - 1 and not (share[last + 1] and last + 1 in down):
+            last += 1
+        for (a, b), (h, w) in list(out.items()):
+            if first <= b <= last and a < r < a + h:
+                out[(a, b)] = (r - a, w)
+            elif a == r and first <= b <= last:
+                del out[(a, b)]
+        grid[r][first:last + 1] = [text] + [""] * (last - first)
+        out[(r, first)] = (1, last - first + 1)
+    return grid, {k: v for k, v in out.items() if v != (1, 1)}
 
 
 def number(text: str) -> bool:

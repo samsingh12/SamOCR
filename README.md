@@ -18,9 +18,9 @@ A small convolutional network finds the text lines and a CTC transformer reads e
 
 | Word F1 | Clean | Good scan | Poor scan |
 |---|---|---|---|
-| SamOCR light | 94.8 | 95.0 | 88.5 |
-| SamOCR standard | 95.0 | 95.1 | 89.2 |
-| SamOCR large | **95.1** | **95.2** | **89.7** |
+| SamOCR light | 94.8 | 95.0 | 88.8 |
+| SamOCR standard | 95.1 | 95.1 | 89.6 |
+| SamOCR large | **95.2** | **95.2** | **90.2** |
 | RapidOCR | 92.8 | 93.2 | 83.1 |
 | Tesseract | 91.8 | 91.8 | 74.8 |
 
@@ -50,12 +50,21 @@ Tesseract is much faster. All three SamOCR sizes are more accurate, most of all 
 
 | Word F1 | Straight | 3° | 5° | 8° | 12° | -8° | Photo |
 |---|---|---|---|---|---|---|---|
-| SamOCR light | 94.9 | 94.6 | 94.7 | 94.6 | 94.6 | 94.5 | 94.7 |
-| SamOCR standard | 95.0 | 94.9 | **94.9** | 94.9 | 94.9 | 94.7 | 94.9 |
-| SamOCR large | **95.2** | **95.1** | **94.9** | **95.1** | **95.0** | **95.0** | **95.2** |
+| SamOCR light | 94.8 | 94.6 | 94.6 | 94.5 | 94.6 | 94.5 | 94.6 |
+| SamOCR standard | 95.1 | **94.9** | **94.9** | 94.9 | 94.9 | **94.9** | 95.0 |
+| SamOCR large | **95.2** | 94.8 | **94.9** | **95.0** | **95.0** | **94.9** | **95.1** |
 | SamOCR 0.1.2 | 94.9 | 82.4 | 75.2 | 68.3 | 60.5 | 63.8 | 65.3 |
 | RapidOCR | 93.0 | 93.0 | 93.3 | 93.3 | 92.8 | 93.3 | 93.4 |
 | Tesseract | 91.7 | 80.4 | 63.7 | 35.9 | 13.0 | 47.4 | 36.5 |
+
+### Receipts
+
+The 100 validation receipts of [CORD v2](https://github.com/clovaai/cord), photographed shop receipts. Words right counted as runs of letters and digits, so a missed space or full stop between them does not count.
+
+| CORD validation | light | standard | large |
+|---|---|---|---|
+| SamOCR 0.1.9 | 92.4 | **93.9** | **93.9** |
+| SamOCR 0.1.8 | 85.8 | 87.5 | 86.4 |
 
 ### Handwriting
 
@@ -63,9 +72,9 @@ The 172 phone photos of the GNHK test set: notes, letters, lists and forms from 
 
 | GNHK test photos | Handwritten entries read right | Printed entries read right | Neighbours kept |
 |---|---|---|---|
-| SamOCR light | 86.1% | 90.8% | 78.4% |
-| SamOCR standard | 88.7% | 91.7% | 82.1% |
-| SamOCR large | **89.0%** | 92.0% | **82.9%** |
+| SamOCR light | 86.3% | 91.1% | 78.2% |
+| SamOCR standard | 88.6% | 91.6% | 82.3% |
+| SamOCR large | **89.1%** | 92.0% | **82.7%** |
 | SamOCR 0.1.7 standard | 85.9% | 91.6% | 78.3% |
 | RapidOCR | 73.3% | **92.9%** | 66.8% |
 
@@ -78,9 +87,9 @@ New in 0.1.8: the recognizers know the letters of Czech, Polish, Hungarian, Roma
 
 | Word F1 | Clean | Good scan | Poor scan |
 |---|---|---|---|
-| SamOCR light | 97.9 | 98.1 | 89.9 |
-| SamOCR standard | 98.2 | 98.3 | 90.5 |
-| SamOCR large | **98.3** | **98.4** | **91.9** |
+| SamOCR light | 98.1 | 98.3 | 90.9 |
+| SamOCR standard | 98.5 | 98.6 | 91.5 |
+| SamOCR large | **98.6** | **98.6** | **92.9** |
 | SamOCR 0.1.7 standard | 86.9 | 87.1 | 73.2 |
 
 ## Three sizes
@@ -177,17 +186,22 @@ How it compares, on 90 Word, web and e-book files (30, 40 and 20) printed to PDF
 
 | | overall | reading order | tables | headings |
 |---|---|---|---|---|
+| SamOCR 0.1.9 | **0.785** | **0.942** | 0.580 | **0.690** |
 | SamOCR 0.1.8 | **0.785** | **0.942** | **0.582** | **0.690** |
 | SamOCR 0.1.7 | 0.781 | **0.942** | 0.561 | 0.687 |
 | Docling 2.150.1 | 0.761 | 0.925 | 0.512 | 0.684 |
 
-Tables alone, 502 of them on 420 more pages made to look scanned: annual reports and medical articles from [FinTabNet](https://developer.ibm.com/exchanges/data/all/fintabnet/) and [PubTables-1M](https://github.com/microsoft/table-transformer), whose cells are known. No page comes from a document used in training. The table networks learned from other pages of the same two collections, so this is their home ground. 1.0 means every cell, span and word is right (TEDS), and a table that was not found counts as 0.
+Tables alone, 491 of them on 400 more pages made to look scanned: annual reports and medical articles from [FinTabNet](https://developer.ibm.com/exchanges/data/all/fintabnet/) and [PubTables-1M](https://github.com/microsoft/table-transformer), whose cells are known. No page comes from a document that any training set holds, and each version below was tried on them once. 1.0 means every cell, span and word is right (TEDS), and a table that was not found counts as 0. "No mistake" counts the tables whose rows, columns and spans are all right.
 
-| | annual reports (277 tables) | medical articles (225 tables) |
-|---|---|---|
-| SamOCR 0.1.8 | **0.919** | **0.887** |
-| SamOCR 0.1.7 | 0.895 | 0.867 |
-| Docling 2.150.1 | 0.811 | 0.752 |
+| | annual reports (261 tables) | no mistake | medical articles (230 tables) | no mistake |
+|---|---|---|---|---|
+| SamOCR 0.1.9 large | **0.939** | **84.7%** | **0.903** | 70.4% |
+| SamOCR 0.1.9 | 0.935 | 83.1% | **0.903** | **71.3%** |
+| SamOCR 0.1.8 | 0.929 | 82.4% | 0.894 | 69.6% |
+| Docling 2.150.1 | 0.836 | 10.7% | 0.760 | 24.3% |
+
+The table numbers of 0.1.8's README (0.919 and 0.887) came from pages that shared documents with the table networks' training and were about 1 to 2 points too high.
+
 
 On the 200 OpenDataLoader Bench pages I built it on, also made to look scanned, it gets 0.938 overall against 0.888 for Docling (0.1.7: 0.934). Weak spots: tables inside tables, forms with boxes side by side, narrow columns of text side by side that are sometimes read across, words inside charts and screenshots that come out as text, and bold lines that look like headings but were not meant as one.
 
@@ -233,7 +247,7 @@ Without `char_counts.npz` or `words.npz` you get the plain network output.
 
 - Line detector: page images from DocLayNet (CDLA-Permissive-1.0).
 - Page finder: DocLayNet's labelled pages (CDLA-Permissive-1.0).
-- Line recognizer: text lines from DocLayNet and FinTabNet (CDLA-Permissive-1.0), Wikipedia text (CC BY-SA 4.0) and public-domain books printed in open fonts, NIST Special Database 19, GNHK (GoodNotes, CC BY 4.0), and other public documents and handwriting collections.
+- Line recognizer: text lines from DocLayNet and FinTabNet (CDLA-Permissive-1.0), the training receipts of CORD v2 (CC BY 4.0), one-line table cells of PubTables-1M articles (CDLA-Permissive-2.0), Wikipedia text (CC BY-SA 4.0) and public-domain books printed in open fonts, NIST Special Database 19, GNHK (GoodNotes, CC BY 4.0), and other public documents and handwriting collections.
 - Character counts and word list: counted from Wikipedia (CC BY-SA 4.0). Only the counts are stored, no text.
 
 ## Tried and dropped

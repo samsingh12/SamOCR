@@ -101,3 +101,36 @@ def test_the_web_page_has_one_table():
     first = table([["Item", "Cost"], ["Paper", "12"], ["Ink", "30"]], 900, 1500)
     page = document([(1, [first]), (2, [table([["Pens", "8"]], 100, 200)])], "Costs")
     assert page.count("<table>") == 1 and page.count('<section class="page"') == 2
+
+
+def test_label_rows_at_a_page_break_stay_in_their_table():
+    first = table([["Assets", "", ""], ["Cash", "12", "10"], ["Stock", "30", "28"]], 900, 1460)
+    second = table([["Notes", "5", "4"], ["Bonds", "7", "6"]], 140, 260)
+    pages, on = mended([[first, text("Current liabilities:", 1470)], [text("Due within a year:", 100), second, text("See the notes.", 400)]])
+    assert [b.kind for b in pages[0]] == ["table"] and [b.text for b in pages[1]] == ["See the notes."] and on == {1}
+    assert pages[0][0].cells[3:] == [["Current liabilities:", "", ""], ["Due within a year:", "", ""], ["Notes", "5", "4"], ["Bonds", "7", "6"]]
+
+
+def test_a_row_label_cut_by_the_page_break_joins_its_row():
+    first = table([["Item", "2019", "2018"], ["Cash", "12", "10"], ["Stock", "30", "28"]], 900, 1460)
+    second = table([["securities, net of tax", "5", "4"], ["Total", "47", "42"]], 100, 220)
+    pages, _ = mended([[first, text("Unrealized gains (losses) on", 1470)], [second]])
+    assert pages[0][0].cells[3:] == [["Unrealized gains (losses) on securities, net of tax", "5", "4"], ["Total", "47", "42"]]
+
+
+def test_a_heading_between_two_tables_keeps_them_apart():
+    first = table([["Item", "2019", "2018"], ["Cash", "12", "10"], ["Stock", "30", "28"]], 900, 1460)
+    second = table([["Notes", "5", "4"], ["Bonds", "7", "6"]], 140, 260)
+    for words in ("Note 7. Long-term debt", "The company repaid its loans in full."):
+        pages, _ = mended([[first, text(words, 1470)], [second]])
+        assert [len(b) for b in pages] == [2, 1]
+    pages, _ = mended([[first, text("Current liabilities:", 1600)], [second]])
+    assert [len(b) for b in pages] == [2, 1]
+
+
+def test_rows_left_out_on_top_of_the_next_page_go_by_their_columns():
+    first = table([["Item", "2019", "2018"], ["Cash", "12", "10"], ["Stock", "30", "28"]], 900, 1460)
+    pieces = [Line("Fees", (100, 100, 200, 130), 1.0), Line("(6.4)", (330, 100, 400, 130), 1.0), Line("1.5", (560, 100, 600, 130), 1.0)]
+    loose = Block("row", pieces, (100, 100, 600, 130), "Fees (6.4) 1.5")
+    pages, _ = mended([[first], [loose, table([["Rent", "7", "6"], ["Total", "55", "44"]], 140, 260)]])
+    assert pages[0][0].cells[3:] == [["Fees", "(6.4)", "1.5"], ["Rent", "7", "6"], ["Total", "55", "44"]] and not pages[1]

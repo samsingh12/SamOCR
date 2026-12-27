@@ -29,7 +29,7 @@ def test_lines_from_maps_gives_one_box_per_band():
 def test_small_regions_need_a_sure_score():
     scores = np.zeros((10, 30), np.float32)
     scores[2, 3:5] = 0.95
-    scores[2, 10:12] = 0.7
+    scores[2, 10:12] = 0.55
     scores[6, 20] = 1.0
     heights = np.full_like(scores, np.log(5.0))
     boxes = [box for box, _ in lines_from_maps(scores, heights)]

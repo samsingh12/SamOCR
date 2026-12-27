@@ -138,11 +138,20 @@ def test_notes_and_page_numbers_under_a_table_stay_out():
     assert len(layout.without_notes(rows + [[line("Total", 100, 225, 150), line("18", 300, 225, 320)]])) == 5
 
 
-def test_an_area_is_cut_where_its_header_comes_again():
+def test_an_area_is_cut_where_its_header_comes_again_after_a_row_of_totals():
+    head, body = ["Year", "Units", "Cost"], [["1", "10", "5"], ["2", "11", "6"], ["3", "12", "7"]]
+    closed = [*body, ["Total", "33", "18"]]
+    rows = table([head, *closed], [100, 300, 420]) + table([head, *closed], [100, 300, 420], y=300)
+    assert [len(part) for part in layout.split_repeats(rows)] == [5, 5]
+    assert [len(part) for part in layout.split_repeats(table([head, *body, *body], [100, 300, 420]))] == [7]
+
+
+def test_sections_under_a_repeated_header_without_totals_stay_one_table(monkeypatch):
     head, body = ["Year", "Units", "Cost"], [["1", "10", "5"], ["2", "11", "6"], ["3", "12", "7"]]
     rows = table([head, *body], [100, 300, 420]) + table([head, *body], [100, 300, 420], y=300)
+    assert [len(part) for part in layout.split_repeats(rows)] == [8]
+    monkeypatch.setattr(layout, "SPLIT_REPEATS", 1)
     assert [len(part) for part in layout.split_repeats(rows)] == [4, 4]
-    assert [len(part) for part in layout.split_repeats(table([head, *body, *body], [100, 300, 420]))] == [7]
 
 
 def test_numbered_paragraphs_are_no_table_unless_the_page_finder_is_sure():
@@ -236,3 +245,20 @@ def test_blocks_of_a_leaning_page_keep_their_place_on_the_scan(leaning):
     for b in blocks:
         inner = layout.span(b.lines)
         assert all(abs(p - q) < 12 for p, q in zip(b.box, inner))
+
+
+def test_units_row_stands_over_the_values_beside_it():
+    from samocr.table_heads import units_rows
+    grid = [["", "2012", "2013", "Total"], ["", "", "(millions)", ""], ["Debt", "$ 5", "$ 6", "$ 11"]]
+    spans = {(0, 0): (2, 1), (0, 1): (2, 1), (0, 3): (2, 1)}
+    grid, spans = units_rows(grid, spans, 2)
+    assert grid[1] == ["", "(millions)", "", ""]
+    assert spans == {(0, 0): (2, 1), (1, 1): (1, 3)}
+
+
+def test_units_row_leaves_percent_columns_with_their_own_heading():
+    from samocr.table_heads import units_rows
+    grid = [["", "2016", "2015", "16 vs 15"], ["", "(in thousands)", "", ""], ["Sales", "$ 5", "$ 6", "29%"]]
+    spans = {(0, 0): (2, 1), (0, 3): (2, 1)}
+    grid, spans = units_rows(grid, spans, 2)
+    assert spans == {(0, 0): (2, 1), (0, 3): (2, 1), (1, 1): (1, 2)}

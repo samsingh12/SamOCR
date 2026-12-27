@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.9
+
+- Receipts: new recognizers in all three sizes, trained also on the 800 training receipts of CORD v2 (photos of shop receipts, CC BY 4.0). On CORD's 100 validation receipts, words right counted as runs of letters and digits (punctuation and spacing between them not counted): light 92.4, standard 93.9, large 93.9 (0.1.8: 85.8, 87.5, 86.4).
+- Tables: lone marks in table cells ("$", "0", dashes, "%") are read instead of left empty, from made-up cells and 60,107 one-line cells of PubTables-1M articles (CDLA-Permissive-2.0) in the recognizers' training. A short crop read as nothing is read again on whitened paper and kept when it is one or two digits read surely. A header row that only gives the units, like "(in millions)", stands over all the columns of figures beside it.
+- Table numbers from a new judge: 261 annual-report tables and 230 medical-article tables on pages made to look scanned, from documents that no training set holds. TEDS standard 0.935 and 0.903, large 0.939 and 0.903 (0.1.8 standard 0.929 and 0.894; Docling 2.150.1 0.836 and 0.760). Tables read with no mistake in their structure: annual reports 83.1% (large 84.7%; 0.1.8 82.4%, Docling 10.7%), articles 71.3% (0.1.8 69.6%, Docling 24.3%).
+- Correction: the judge behind 0.1.8's table numbers (0.919 and 0.887) shared documents with the table networks' training, which made them about 1 to 2 points too high. On the new judge 0.1.8 reads 0.929 and 0.894.
+- The line finder keeps small regions from a surer score of 0.6 instead of 0.9, so a lone section number or table label such as "1" or "B" is read.
+- Word F1 on the DocLayNet test pictures, clean / good / poor scans: standard 95.1 / 95.1 / 89.6 (0.1.8: 95.0 / 95.1 / 89.2), light 94.8 / 95.0 / 88.8 (94.8 / 95.0 / 88.5), large 95.2 / 95.2 / 90.2 (95.1 / 95.2 / 89.7). EU laws in 22 languages: standard 98.5 / 98.6 / 91.5 (98.2 / 98.3 / 90.5), light 98.1 / 98.3 / 90.9 (97.9 / 98.1 / 89.9), large 98.6 / 98.6 / 92.9 (98.3 / 98.4 / 91.9).
+- Handwriting about as in 0.1.8: on the 172 GNHK test photos entries read right light 86.3%, standard 88.6%, large 89.1% (86.1, 88.7, 89.0%); on 100 made-up filled forms standard 95.5% and large 97.3% (95.1 and 95.7%). Units and formulas held out: light 93.3%, standard 94.2%, large 96.0% (94.2, 94.2, 95.6%).
+- Scan to HTML on the 90 Word, web and e-book files made to look scanned: overall 0.785, reading order 0.942, tables 0.580, headings 0.690, level with 0.1.8 (0.785, 0.942, 0.582, 0.690).
+- Speed on one core of a Ryzen 7 3700X, the same as 0.1.8 within 0.1 s: light 1.9 s, standard 2.3 s, large 3.8 s a printed page.
+- Known weak spots: "cheque" can come out as "chegue"; at 100 dpi decimal commas often come out as points; tables still lose rows where a long row label wraps onto a second line.
+- New model files (`models-v8`): the three recognizers and the two second-look recognizers. The line detector, `tables.pt`, `roles.pt`, `lines.pt`, `edges.pt`, the letter counts and the word lists are the same as in `models-v7`. A line detector trained also on receipt photos read receipts better but cut lines on grey scans of bank statements, so it was not kept.
+
 ## 0.1.8
 
 - Handwriting: a line that the recognizer is unsure of (confidence under 0.97) gets a second look from a recognizer that sees lines 64 pixels high instead of 40 (`recognizer_tall.pt` for standard, 9.2 M weights, and `recognizer_large_tall.pt` for large, 27.4 M), and the surer of the two readings is kept. Light has no second look. Handwritten entries read right on the 172 GNHK test photos: standard 88.7% (0.1.7: 85.9%), large 89.0% (86.4%), light 86.1% (85.4%).

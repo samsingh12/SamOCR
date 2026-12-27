@@ -1,13 +1,13 @@
 {
  "detector.pt": "52857ad53c46469b66584414ab6d4bdad43fff9069753dea7bd5d9b3346b353f",
- "recognizer.pt": "be23012b8914f955d7a92f93421138770b38e54e0df6e85a6f538fee0f24c03e",
- "recognizer_tall.pt": "e91e371e19a5aed164a761a68399fa81ed0b88fb88aea8497d07139bb19eddb4",
+ "recognizer.pt": "fa4587b9843a040ae4bbfa25297682b364331b00c676d0f77f7500a506b02941",
+ "recognizer_tall.pt": "868eeabd2b558f40b21d6efd8146fb0782553a317a9463d74a8679bb2c7741ed",
  "char_counts.npz": "f309c3216f5cfb3647115dafa691f798ee946255fa653881a041907078606c66",
  "words.npz": "6c8e8718b4e69ff06adde95bc655fc361eb610d04d8f9eda274861c11071ba02",
  "edges.pt": "cf9af5ff87410db284c060ff2069df27f510f9f2b47abddb394dec8a518b8945",
- "recognizer_light.pt": "b2c795ef11c96c0caf6c541fbff4f10592578b4000078ded542ee8dd3c2b4c61",
- "recognizer_large.pt": "42ad59f7db1f9d1feecfb3e83a8f2b546ec2d6b817376b604779bd95af0ea6b6",
- "recognizer_large_tall.pt": "04cb7bbfc44352ef94783edad7605e08978e535f1ff1ef3d58bad819f7d452d1",
+ "recognizer_light.pt": "d3ccde0e161b44e6e7a3b89c16925abf220dccd860984ec2372eb375324c5b0e",
+ "recognizer_large.pt": "eba984ae96dbe7b0150beb7c5ee0e26a1cf2ce513050ec656a887cb557ff6fb3",
+ "recognizer_large_tall.pt": "717551764943742cd67f7c093fbdb33f300b1563830a73d3524dd87275200e61",
  "roles.pt": "bcf299b4f3986faa43e54cb1a69b1f304bb8178054b6fe4f0a01643816e15fff",
  "tables.pt": "5ef32140cc4415f3133953ecacb318c4c7854992c0e7e872022a26f500a5aeff",
  "lines.pt": "91f715ecbc87feccd890d69b7a20e04a3e1196fdbcaee72b77141734ff00d0e6"
