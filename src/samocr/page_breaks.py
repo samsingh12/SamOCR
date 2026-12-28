@@ -24,7 +24,21 @@ HEAD_LETTERS = 12
 HEAD_PAGES = 0.65
 LABEL_ROWS = 3
 LABEL_WORDS = 10
+RUNNING_LINES, RUNNING_MOST, RUNNING_SHARE, RUNNING_WORDS = 1, 2, 0.8, 3  # (2026-12-27) lines over the lower page's table that only repeat
+# the upper page's words over its table (a statement's bank and account), at most this many, of at least this many words, this share
+# found there; or that say the table goes on ("continued"): they stand aside and the table joins the one above
+GOES_ON_LINE = re.compile(r"\b(?:continued|cont'?d\.?)\b|\(cont", re.I)
+TOKEN = re.compile(r"[a-z0-9]{2,}", re.I)
+LEDGERS, LEDGER_SHARE, LEDGER_ROWS, LEDGER_LEAD = 1, 0.6, 3, 3  # (2026-12-28) dated rows (a statement's) that a page break cut, where the
+# other rules could not join them: page 2's rows go into page 1's columns by where they stand; both tables this share of dated rows, at
+# least this many, page 2's table at most this many undated rows (heading rows read again) before its first dated one
+MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+DATED = re.compile(rf"^\s*(?:\d{{1,2}}[/.-]\d{{1,2}}(?:[/.-]\d{{2,4}})?|\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}\s+{MONTH}|{MONTH}\s+\d{{1,2}})\b", re.I)
+FIGURE = re.compile(r"\d[\d,.]*\d")
+LEDGER_CROWDED = 0.1  # no join where in more than this share of rows a figure would share its cell with other text
+PAGE_ROW = re.compile(r"^\s*(?:page\s+)?\d+\s+(?:of|/)\s+\d+\s*$", re.I)
 LABEL_GAP = 1.2
+NO_MIXING = 1
 COUNT = re.compile(r"\bpage\s+\w+(\s+of\s+\w+)?|^\W*\d+\b|\b\d+\W*$", re.IGNORECASE)
 NUMBER = re.compile(r"\b\d+\b|\b[IVXLCDM]{2,}\b|\b[IVX](?=[.:]|\s*$)")
 CONTINUED = re.compile(r"\bcont(inued|inuing|['’]?d)?\b|\bcont\.", re.IGNORECASE)
@@ -65,6 +79,12 @@ def mended(pages: list[list[Block]], words: dict | None = None, looks: list[Over
             open_ = None
             continue
         look = looks[k] if looks and k and of_these(looks[k], pages[k - 1], pages[k]) else None
+        if look is not None and RUNNING_LINES and open_ is not None and open_[1].kind == "table" and open_[0] == k - 1:
+            aside = running_lines(flow, [b for b in out[open_[0]] if b.box[3] <= open_[1].box[1] + 1 and b.kind != "table"])
+            after = flow[len(aside)] if aside and len(flow) > len(aside) else None
+            same = after is not None and after.kind == "table" and columns_of(after) == columns_of(open_[1])
+            if aside and (look.table is None or same and any(b is x for b, _ in look.lower.stays for x in aside)):
+                look = None  # the look at the break saw no table going on, or took the running lines into a table the rules can join
         seen = look is not None and look.table is not None and looked_together(out, pages, k, look, into)
         if seen:
             at, whole, last = seen
@@ -80,11 +100,17 @@ def mended(pages: list[list[Block]], words: dict | None = None, looks: list[Over
             first, whole, gone = flow[0], None, []
             if start.kind == "table" and last.box[3] >= LOW * low and (look is None or look.headed or look.blind or look.touching and not first.header):
                 lead = (first, []) if first.kind == "table" else head_labels(flow)
+                aside: list[Block] = []
+                if lead is None and RUNNING_LINES:
+                    aside = running_lines(flow, [b for b in out[at] if b.box[3] <= start.box[1] + 1 and b.kind != "table"])
+                    rest = flow[len(aside):]
+                    if aside and rest:
+                        lead = (rest[0], []) if rest[0].kind == "table" else head_labels(rest)
                 if lead is not None:
                     first, above = lead
                     made = longer(start, last, with_rows(first, above, True))
                     if made:
-                        whole, gone = made[-1], above
+                        whole, gone = made[-1], [*aside, *above]
                         out[at] = [x for b in out[at] if not any(b is y for y in below) for x in (made if b is own else [b])]
                         into[id(first)] = at, whole
             elif start.kind in ("p", "li"):
@@ -109,7 +135,119 @@ def mended(pages: list[list[Block]], words: dict | None = None, looks: list[Over
             open_ = k, with_rows(table, under_it, False), under_it[-1], table, under_it
         else:
             open_ = k, body[-1], body[-1], body[-1], []
+    if LEDGERS:
+        ledgers(out, on, low)
     return out, on
+
+
+def without_heads_again(b: Block) -> Block:
+    """The table without the rows further down that repeat its heading row (read again on the next page), where no merged cell
+    touches them."""
+    if not b.header or not b.cells or sum(bool(t.strip()) for t in b.cells[0]) < 3 or figures(b.cells[0]):
+        return b
+    covered = {r + i for (r, _), (h, _) in b.spans.items() for i in range(h)}
+    gone = [r for r in range(int(b.header), len(b.cells)) if r not in covered and alike(b.cells[r], b.cells[0]) and not figures(b.cells[r])]
+    if not gone:
+        return b
+    shift = lambda r: r - sum(g < r for g in gone)
+    return replace(b, cells=[row for r, row in enumerate(b.cells) if r not in gone], spans={(shift(r), c): v for (r, c), v in b.spans.items()})
+
+
+def dated(row: list[str]) -> bool:
+    """Whether a row starts with a date ("05/16/2023", "18 Sep", "Oct 15"; a day and its month in two cells)."""
+    texts = [t.strip() for t in row if t.strip()]
+    return bool(texts) and bool(DATED.match(" ".join(texts[:2])))
+
+
+def ledger(b: Block) -> bool:
+    """Whether a table is a list of dated rows, as a statement's."""
+    rows = [row for row in b.cells[int(b.header):] if any(t.strip() for t in row)] if b.cells else []
+    n = sum(dated(row) for row in rows)
+    return n >= LEDGER_ROWS and n >= LEDGER_SHARE * len(rows)
+
+
+def into_columns(upper: Block, lower: Block) -> list[list[str]] | None:
+    """The rows of `lower` in the columns of `upper`: each of its columns in the one of `upper` that it overlaps most, or stands nearest."""
+    n = len(upper.cells[0])
+    if len(upper.columns) != n or len(lower.columns) != len(lower.cells[0]) or not any(upper.columns):
+        return None
+    known = [c for c in range(n) if upper.columns[c] is not None]
+    mid = lambda side: (side[0] + side[1]) / 2
+    sides = [(j, side) for j, side in enumerate(lower.columns) if side is not None]
+    best = {c: (abs(mid(sides[0][1]) - mid(upper.columns[c])), [c]) for c in known} if sides else {}
+    for _, side in sides[1:]:  # each column in the one whose middle stands nearest, keeping their order from left to right
+        best = {c: (min((best[d][0], d) for d in known if d <= c and d in best)[0] + abs(mid(side) - mid(upper.columns[c])),
+                    best[min((best[d][0], d) for d in known if d <= c and d in best)[1]][1] + [c]) for c in known
+                if any(d <= c and d in best for d in known)}
+    chosen = min(best.values())[1] if best else []
+    place: list[int | None] = [None] * len(lower.columns)
+    for (j, _), c in zip(sides, chosen):
+        place[j] = c
+    rows, crowded = [], 0
+    for row in lower.cells:
+        out, seen = [""] * n, [[] for _ in range(n)]
+        for c, text in zip(place, row):
+            if text.strip():
+                if c is None:
+                    return None
+                out[c] = f"{out[c]} {text.strip()}".strip()
+                seen[c].append(text)
+        crowded += any(len(texts) > 1 and any(FIGURE.search(t) for t in texts) for texts in seen)
+        rows.append(out)
+    return rows if crowded <= LEDGER_CROWDED * len(rows) else None
+
+
+def ledgers(out: list[list[Block]], on: set[int], low: float) -> None:
+    """Joins what is left of dated rows cut by a page break: the last table of a page that reaches its foot (only pictures without words
+    after it) and the first table of the next (after running lines repeating the first page's words over its table, and at most a few
+    undated rows), both lists of dated rows."""
+    for k in range(1, len(out)):
+        flow = [b for b in out[k] if b.kind not in ("head", "foot")]
+        at = next((j for j in range(k - 1, -1, -1) if any(b.kind not in ("head", "foot") for b in out[j])), None)
+        if at is None or not flow:
+            continue
+        before = [b for b in out[at] if b.kind not in ("head", "foot")]
+        while before and before[-1].kind == "figure" and not (before[-1].text or "").strip():
+            before.pop()
+        if not before or before[-1].kind != "table" or not before[-1].cells or before[-1].box[3] < LOW * low:
+            continue
+        start = before[-1]
+        aside = running_lines(flow, [b for b in out[at] if b.box[3] <= start.box[1] + 1 and b.kind != "table"])
+        rest = flow[len(aside):]
+        if not rest or rest[0].kind != "table" or not rest[0].cells or not ledger(start) or not ledger(rest[0]):
+            continue
+        first = rest[0]
+        lead = next((r for r, row in enumerate(first.cells) if dated(row)), None)
+        rows = into_columns(start, first)
+        if lead is None or lead > LEDGER_LEAD or rows is None:
+            continue
+        cells = [list(row) for row in start.cells]
+        while len(cells) > 1 and PAGE_ROW.match(" ".join(t for t in cells[-1] if t.strip())):
+            cells.pop()
+        hidden = {r for (r, _), (h, _) in start.spans.items() for r in range(r, r + h)}
+        if len(cells) < len(start.cells) and any(r >= len(cells) for r in hidden):
+            continue
+        whole = replace(start, cells=cells + rows[lead:], lines=start.lines + first.lines, marks=start.marks + first.marks)
+        out[at] = [whole if b is start else b for b in out[at]]
+        out[k] = [b for b in out[k] if not any(b is x for x in (*aside, first))]
+        on.add(k)
+
+
+def running_lines(flow: list[Block], over: list[Block]) -> list[Block]:
+    """The one-line text blocks that start the lower page and only repeat what stands over the upper page's table (a statement's bank,
+    account number and period), or say that what follows goes on ("Statement continued"); none unless a table or its labels follow."""
+    seen = {w.lower() for b in over for w in TOKEN.findall(b.text or "")}
+    aside: list[Block] = []
+    for b in flow[:RUNNING_MOST + 1]:
+        if b.kind == "table":
+            break
+        words = [w.lower() for w in TOKEN.findall(b.text or "")]
+        repeated = len(words) >= RUNNING_WORDS and sum(w in seen for w in words) >= RUNNING_SHARE * len(words)
+        if (len(aside) == RUNNING_MOST or b.kind not in ("p", "h", "head", "row") or len(b.lines) != 1 and b.kind != "row"
+                or not (repeated or GOES_ON_LINE.search(b.text or ""))):
+            return []
+        aside.append(b)
+    return aside
 
 
 def columns_of(b: Block) -> int:
@@ -119,6 +257,19 @@ def columns_of(b: Block) -> int:
 def of_these(look: Over | None, upper: list[Block], lower: list[Block]) -> bool:
     """Whether `look` was taken of these very blocks of two pages: copies of them (pages stored one by one and loaded again) are others."""
     return look is not None and all(any(b is x for x in blocks) for side, blocks in ((look.upper, upper), (look.lower, lower)) for b, _ in side.stays)
+
+
+def mixed(whole: Block, upper: Block, lower: Block) -> bool:
+    """Whether a cell of the reading across the break holds a cell of the upper page's table and one of the lower page's together."""
+    tops = {plain(t) for row in upper.cells for t in row if plain(t)}
+    lows = {plain(t) for row in lower.cells for t in row if plain(t)}
+    for row in whole.cells:
+        for text in row:
+            words = text.split()
+            for n in range(1, len(words)):
+                if plain(" ".join(words[:n])) in tops and plain(" ".join(words[n:])) in lows:
+                    return True
+    return False
 
 
 def looked_together(out: list[list[Block]], pages: list[list[Block]], k: int, look: Over, into: dict[int, tuple[int, Block]]) -> tuple[int, Block, Block] | None:
@@ -132,7 +283,9 @@ def looked_together(out: list[list[Block]], pages: list[list[Block]], k: int, lo
     alike = len(upper) == len(lower) == 1 and columns_of(base) == columns_of(lower[0]) > 0
     stacked = lambda: (put_under(base, lower[0], repeats(lower[0], look.again), upper[0]), True, True)
     alone = False
-    if alike and not look.others and (look.upper.cut or look.lower.cut or columns_of(whole) != columns_of(base)):
+    if alike and NO_MIXING and mixed(whole, base, lower[0]):
+        whole, with_upper, with_lower = stacked()
+    elif alike and not look.others and (look.upper.cut or look.lower.cut or columns_of(whole) != columns_of(base)):
         whole, with_upper, with_lower = stacked()
     if base is not None and not with_upper and (at < k - 1 or look.upper.cut or look.upper.left):
         both = united(base, whole, look.again)
@@ -152,6 +305,8 @@ def looked_together(out: list[list[Block]], pages: list[list[Block]], k: int, lo
             whole, with_lower = both or whole, both is not None
     if base is not None and base.caption:
         whole = replace(whole, caption=base.caption, above=base.above)
+    if RUNNING_LINES:
+        whole = without_heads_again(whole)
     above, below = ({id(b): left for b, left in side.stays if not alone or b.kind == "table"} for side in (look.upper, look.lower))
     kept = lambda b, left, whole_part: [b] if id(b) not in left else [] if b.kind == "table" and whole_part else left[id(b)]
     rest, placed = [], at < k - 1
@@ -288,7 +443,7 @@ def label(b: Block) -> bool:
     if b.kind == "row":
         return len(b.lines) > 1 and not b.note
     return (b.kind in ("p", "h") and len(b.lines) == 1 and not b.note and 0 < len(text.split()) <= LABEL_WORDS
-            and not re.search(r"\d", YEAR.sub("", text)) and not re.search(r"[.!?]$", text))
+            and not re.search(r"\d", YEAR.sub("", text)) and not re.search(r"[.!?]$", text) and not (RUNNING_LINES and GOES_ON_LINE.search(text)))
 
 
 def as_row(x: Block, table: Block) -> list[str]:

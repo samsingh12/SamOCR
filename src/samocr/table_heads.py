@@ -225,3 +225,46 @@ def thin_label_column(grid, spans, heads):
             continue
         moved[(a, c - 1 if c > 1 else c)] = (h, w - 1 if c < 1 < c + w or c == 1 else w)
     return out, {k: v for k, v in moved.items() if v != (1, 1) and v[1] > 0}
+
+
+def covered(spans: Spans) -> set[tuple[int, int]]:
+    """The cells that a spanning cell covers, not the spanning cells themselves."""
+    return {(r + i, c + j) for (r, c), (h, w) in spans.items() for i in range(h) for j in range(w)} - set(spans)
+
+
+def lone_titles(grid: list[list[str]], spans: Spans, heads: int) -> tuple[list[list[str]], Spans]:
+    """In a header row above the last one, a lone title over the value columns (all others empty there) spread over them all, as
+    "Year Ended December 31" stands over the years under it."""
+    grid, spans = [list(row) for row in grid], dict(spans)
+    n = len(grid[0]) if grid else 0
+    for r in range(max(0, heads - 1)):
+        hidden = covered(spans)
+        seen = [c for c in range(1, n) if (r, c) not in hidden]
+        full = [c for c in seen if grid[r][c].strip()]
+        if len(full) != 1 or len(seen) < 2 or len(seen) < n - 1 or any(spans.get((r, c), (1, 1))[0] > 1 for c in seen):
+            continue
+        text, tall = grid[r][full[0]], spans.get((r, full[0]), (1, 1))[0]
+        for c in range(1, n):
+            spans.pop((r, c), None)
+            grid[r][c] = ""
+        grid[r][1], spans[r, 1] = text, (tall, n - 1)
+    return grid, spans
+
+
+def stub_down(grid: list[list[str]], spans: Spans, heads: int) -> tuple[list[list[str]], Spans]:
+    """The top-left cell of a table with two or more header rows runs down all of them, when the cells under it there are empty."""
+    grid, spans = [list(row) for row in grid], dict(spans)
+    if heads < 2 or len(grid) < heads:
+        return grid, spans
+    hidden = covered(spans)
+    if any((r, 0) in hidden and not any((a, 0) in spans for a in range(r)) for r in range(heads)) or any(spans.get((r, 0), (1, 1))[1] > 1 for r in range(heads)):
+        return grid, spans
+    texts = [grid[r][0].strip() for r in range(heads) if (r, 0) not in hidden]
+    if sum(map(bool, texts)) > 1:
+        return grid, spans
+    text = next((t for t in texts if t), "")
+    for r in range(heads):
+        spans.pop((r, 0), None)
+        grid[r][0] = ""
+    grid[0][0], spans[0, 0] = text, (heads, 1)
+    return grid, spans

@@ -430,3 +430,12 @@ def test_a_sentence_about_a_figure_is_no_caption():
     lines = [line("Figure 2 shows the two parts of the pump as they are delivered.", 100, 262, 760, row=0), line("Figure 2. The pump", 200, 620, 450, row=1)]
     out = to_html([(image, lines)])
     assert "<figcaption>Figure 2. The pump</figcaption>" in out and "<p>Figure 2 shows the two parts" in out
+
+
+def test_numbered_headings_with_lines_between_are_no_table():
+    from samocr.html import numbered
+    rows = []
+    for k in range(4):
+        rows.append([Line(str(k + 5), (0, 40 * k, 20, 40 * k + 10), 1.0, k), Line("Governance interface", (40, 40 * k, 200, 40 * k + 10), 1.0, k)])
+        rows.append([Line("TBD", (0, 40 * k + 20, 30, 40 * k + 30), 1.0, k)])
+    assert numbered(rows, [[0, 20], [40, 200]])

@@ -411,6 +411,29 @@ def icons(text: str) -> str | None:
 
 QUALITIES = ("light", "standard", "large")
 RECOGNIZERS = {"light": "recognizer_light.pt", "standard": "recognizer.pt", "large": "recognizer_large.pt"}
+# A second line finder, taught on receipt photos, for pages that are photographs: little white paper and a paper brightness that changes
+# across the picture (light, shadow, background). Scanned and rendered pages keep the first finder. 0 turns it off.
+PHOTO_FINDER = 1
+PHOTO_FILE = "detector_photo.pt"
+PHOTO_WHITE = 0.5
+PHOTO_SPREAD = 10.0
+
+
+def is_photo(page: np.ndarray) -> bool:
+    """Whether a grey page looks like a photograph rather than a scan: under PHOTO_WHITE of it near white, and the paper's brightness
+    (the light end of each of 16 by 16 blocks) spread by more than PHOTO_SPREAD across the picture."""
+    step = max(1, max(page.shape) // 800)
+    small = page[::step, ::step].astype(np.float32)
+    if (small >= 200).mean() >= PHOTO_WHITE:
+        return False
+    n = 16
+    h, w = small.shape[0] // n, small.shape[1] // n
+    if not h or not w:
+        return False
+    blocks = small[: h * n, : w * n].reshape(n, h, n, w).transpose(0, 2, 1, 3).reshape(n, n, -1)
+    return float(np.percentile(blocks, 90, axis=2).std()) > PHOTO_SPREAD
+
+
 SECOND_LOOKS = {"standard": "recognizer_tall.pt", "large": "recognizer_large_tall.pt"}
 
 
@@ -429,6 +452,11 @@ class OCR:
         self.turns = TURN_SETS[turned]
         root = Path(models) if models else model_dir()
         self.detector = ready(LineDetector.from_file(root / "detector.pt", device))
+        photo = root / PHOTO_FILE
+        if PHOTO_FINDER and not photo.exists() and root == cache_dir() and PHOTO_FILE in manifest():
+            photo = fetch(PHOTO_FILE)
+        self.photo_detector = ready(LineDetector.from_file(photo, device)) if PHOTO_FINDER and photo.is_file() else None
+        self._local = threading.local()
         self.tick_boxes = tick_boxes
         self.keep_unsure = keep_unsure
         name = RECOGNIZERS[quality]
@@ -446,6 +474,11 @@ class OCR:
             edges = fetch("edges.pt")
         self.edges = Recognizer(edges, root / "char_counts.npz", root / "words.npz", device) if edge_check and edges.exists() else None
 
+    @property
+    def finder(self) -> LineDetector:
+        """The line finder for the page being read: the photo finder for a photograph, else the first one."""
+        return getattr(self._local, "finder", self.detector)
+
     def turned_lines(self, page: np.ndarray, scale: float, polygons: list[list[Point]], texts: list[str]) -> tuple[list[tuple], set[int]]:
         """Lines running sideways or slanted, found on turned copies of the page and read upright.
 
@@ -454,7 +487,7 @@ class OCR:
         candidates = []
         for turn_by in self.turns:
             turned = turn(page, turn_by)
-            scores, heights, factor = score_maps(self.detector, turned, scale)
+            scores, heights, factor = score_maps(self.finder, turned, scale)
             for box, slope in boxes_from_maps(scores, heights, factor, turned):
                 polygon = turn_back(corners(box, slope), turn_by, turned.shape, page.shape)
                 if any(meet(polygon, q) and share_inside(polygon, q) > TURNED_TAKEN and len(texts[j].strip()) > 3
@@ -534,6 +567,7 @@ class OCR:
         A page that lies on its side or upside down is read the right way up; the places of its lines and words are those on the page as it
         lies, and each polygon starts at the text's own upper left corner."""
         page = to_gray(image)
+        self._local.finder = self.photo_detector if self.photo_detector is not None and is_photo(page) else self.detector
         lines, seen = self.read_as_it_lies(page, dpi)
         quarters = self.quarters(page, *seen, dpi) if self.turn_pages else 0
         if quarters:
@@ -564,22 +598,22 @@ class OCR:
 
     def find(self, page: np.ndarray, scale: float) -> list[tuple[Box, float]]:
         """The boxes and slopes of the lines on a page, seen at the size its text needs."""
-        scores, heights, factor = score_maps(self.detector, page, scale)
+        scores, heights, factor = score_maps(self.finder, page, scale)
         height = text_height(scores, heights)
         if height and not HEIGHT_RANGE[0] <= height <= HEIGHT_RANGE[1]:
-            scores, heights, factor = score_maps(self.detector, page, scale * height / (TEXT_HEIGHT if height < HEIGHT_RANGE[0] else LARGE_TEXT_HEIGHT))
+            scores, heights, factor = score_maps(self.finder, page, scale * height / (TEXT_HEIGHT if height < HEIGHT_RANGE[0] else LARGE_TEXT_HEIGHT))
         return boxes_from_maps(scores, heights, factor, page)
 
     def read_as_it_lies(self, page: np.ndarray, dpi: float | None = None) -> tuple[list[Line], tuple[list[np.ndarray], list[tuple]]]:
         """The lines of a grey page read as it lies, and what was read: the line pictures and their readings."""
         original = page
         scale = (dpi or max(page.shape) / PAGE_LENGTH) / 72
-        scores, heights, factor = score_maps(self.detector, page, scale)
+        scores, heights, factor = score_maps(self.finder, page, scale)
         height, first = text_height(scores, heights), None
         if height and not HEIGHT_RANGE[0] <= height <= HEIGHT_RANGE[1]:
             first = scores, heights, factor
             scale *= height / (TEXT_HEIGHT if height < HEIGHT_RANGE[0] else LARGE_TEXT_HEIGHT)
-            scores, heights, factor = score_maps(self.detector, page, scale)
+            scores, heights, factor = score_maps(self.finder, page, scale)
         angle = 0.0
         for _ in range(TURNS):
             tilt = tilt_from_maps(scores)
@@ -587,7 +621,7 @@ class OCR:
                 break
             angle += tilt
             page = turn(original, angle)
-            scores, heights, factor = score_maps(self.detector, page, scale)
+            scores, heights, factor = score_maps(self.finder, page, scale)
         found = boxes_from_maps(scores, heights, factor, page)
         if first is not None and not angle and KEEP_FIRST:
             taken = [box for box, _ in found]

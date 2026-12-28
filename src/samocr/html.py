@@ -1,6 +1,8 @@
 """Web pages from scans: headings, paragraphs, lists, tables, pictures and tick boxes, laid out from the lines SamOCR reads."""
 from __future__ import annotations
 
+from collections import Counter
+
 import base64
 import html
 import io
@@ -19,6 +21,7 @@ from samocr.detector import Box, components
 from samocr.flow import frames, page_order
 from samocr.grid import Grid, cells as grid_cells, filled as grid_filled, grids, inside as grid_inside, odd_shaped, rules, with_bands
 from samocr.line_net import REACH, load as load_lines, tell
+from samocr.line_numbers import Count, counted, of_document, without_ink
 from samocr.models import cache_dir, fetch, manifest, model_dir
 from samocr.order import reading_order
 from samocr.page_breaks import as_row, joined, letterheads, mended
@@ -27,7 +30,7 @@ from samocr.roles import NAMES, Roles, own_tables, share, shares
 from samocr.seams import Over, Side, look_over
 from samocr.table_marks import only_dots, regions, with_dashes
 from samocr.table_text import decimal_points, ink_dashes
-from samocr.table_heads import head_count, join_heads, reach_down, thin_label_column, units_rows
+from samocr.table_heads import head_count, join_heads, lone_titles, reach_down, stub_down, thin_label_column, units_rows
 from samocr.table_net import grid_look, load as load_tables, second_look, section_chances, structure, table_lines, tables_among
 from samocr.way_up import laid_line, lies
 
@@ -50,6 +53,16 @@ DASH_ROW = 1  # pieces a row needs before its "nothing here" pieces are kept
 NO_DOLLAR = re.compile(r"(?:([58])|[Ss§])[.,]? (?=\(?\d[\d,]*(?:\.\d+)?\)?%?$|[-–—]$)")
 SURELY_DOLLAR = re.compile(r"(?<![\w.,])5[.,]? (?=\d{1,3}(?:,\d{3})+(?:\.\d+)?$|\d+\.\d+$)")
 SPACED = re.compile(r"(?<![\d,.])(\d{1,3})(?: \d{3})+(?:[.,]\d+)?(?![\d,])")  # amounts with a space for the thousands mark
+SIGN_CELLS, SIGN_GAP = 1, 0.8  # (2026-12-27) a currency word or DR/CR cut off from its amount into a cell of its own, and the first group of
+# an amount with spaces for thousands, go back into the amount's cell when they stand a word space from it (this share of a text height)
+CURRENCY_WORD = re.compile(r"[-(]?(?:Rs\.?|INR|USD|EUR|GBP|AUD|CAD|CHF|SGD|HKD|R\$|S\$)", re.I)
+DEBIT_MARK = re.compile(r"(?:DR|CR|Dr|Cr)\.?")
+FIRST_GROUP = re.compile(r"[-(]?(?:(?:Rs\.?|[$€£¥])\s?)?\d{1,3}")
+NEXT_GROUPS = re.compile(r"\d{3}(?: \d{3})*(?:[.,]\d+)?\)?(?:\s?(?:DR|CR|Dr|Cr))?")
+HEAD_SPANS = 1  # (2026-12-27) a lone title over the value columns spreads over them; the top-left cell runs down all header rows
+NUMBERED_ROWS = 1
+BARE_NUMBER = re.compile(r"\d{1,2}")
+LINE_NUMBERS = 1  # (2026-12-28) the numbers that count the lines of a draft, a bill or a court paper are left out of the text
 SPACED_TABLES = 1  # (2026-12-27) a table whose amounts have spaces for thousands keeps its 5s and 8s: "5 934.82" is five thousand
 MOVE_DOLLARS = True
 UNITS_ROWS = True
@@ -698,6 +711,9 @@ def area_tables(rows: list[list[Line]], area: dict[int, int],
 
 def numbered(rows: list[list[Line]], cols: list[list[float]]) -> bool:
     """Two columns, the first of clause numbers or bullets: numbered paragraphs, not a table."""
+    if NUMBERED_ROWS:
+        first = [line.text.strip() for row in rows if len(row) > 1 for line in row if column(line, cols) == 0]
+        return len(cols) == 2 and len(first) >= 2 and sum(bool(CLAUSE_NUMBER.fullmatch(t) or BARE_NUMBER.fullmatch(t)) for t in first) >= 0.6 * len(first)
     first = [line.text.strip() for row in rows for line in row if column(line, cols) == 0]
     return len(cols) == 2 and sum(bool(CLAUSE_NUMBER.fullmatch(t)) for t in first) >= 0.6 * len(first)
 
@@ -1695,6 +1711,8 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
             if made is not None:
                 table.cells, table.spans, heads, boxes = made
                 table.header = heads
+            if SIGN_CELLS and table.cells:
+                table.cells, table.spans, boxes = joined_signs(table.cells, table.spans, boxes, int(table.header))
             table.columns = column_sides(boxes, table.spans, len(table.cells[0]) if table.cells else 0)
             table.cells = moved_dollars(with_dollars(table.cells)) if MOVE_DOLLARS else with_dollars(table.cells)
             if INK_DASHES:
@@ -1790,6 +1808,10 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
             else:
                 b.kind = "p"
     blocks = [b for b in blocks if b.kind != "gone"]
+    if HEAD_SPANS:
+        for b in blocks:
+            if b.kind == "table" and b.cells:
+                b.cells, b.spans = stub_down(*lone_titles(b.cells, b.spans, int(b.header)), int(b.header))
     sections = getattr(nets, "sections", None)
     if sections is not None:
         for b in blocks:
@@ -2159,6 +2181,9 @@ def to_html(pages: list[tuple[Image.Image | np.ndarray, list[Line]]], title: str
             words: dict | None = None, roles: Roles | None = None, nets: list | None = None, line_nets: list | None = None) -> str:
     """A web page from page pictures and the lines OCR.read found on each."""
     breaks, laid, looks = Breaks(roles, nets, line_nets), [], []
+    if LINE_NUMBERS:
+        texts = of_document([(n, lines, upright(image).width) for n, (image, lines) in enumerate(pages, 1)])
+        pages = [(without_ink(upright(image), lines, count) if count else image, lines) for (image, _), (lines, count) in zip(pages, texts)]
     for n, (image, lines) in enumerate(pages, 1):
         laid.append((n, layout(image, lines, words, roles, nets, line_nets)))
         looks.append(breaks.next(n, image, lines, laid[-1][1], words))
@@ -2203,6 +2228,53 @@ def with_dollars(cells: list[list[str]]) -> list[list[str]]:
         cells = [["$ " + text[m.end():] if (m := NO_DOLLAR.match(text)) and m[1] == digit and (r in rows or c in cols) else text for c, text in enumerate(row)]
                  for r, row in enumerate(cells)]
     return cells
+
+
+def joined_signs(cells: list[list[str]], spans: dict, boxes: dict, heads: int) -> tuple[list[list[str]], dict, dict]:
+    """The body cells that a column cut took off an amount put back with it: a currency word before it ("Rs."), DR or CR after it, the
+    first group of an amount with spaces for thousands ("7" of "7 866.83"), each only where it stands a word space from the amount.
+    Columns left empty by it go (with the cell boxes)."""
+    out, joined = [list(row) for row in cells], {}
+    n = len(out[0]) if out else 0
+
+    def close(r: int, a: int, b: int) -> bool:
+        x, y = boxes.get((r, a)), boxes.get((r, b))
+        return x is not None and y is not None and 0 <= y[0] - x[2] <= SIGN_GAP * max(1.0, min(x[3] - x[1], y[3] - y[1]))
+
+    for r in range(heads, len(out)):
+        for c in range(n - 1):
+            if (r, c) in spans or (r, c + 1) in spans:
+                continue
+            one, two = out[r][c].strip(), out[r][c + 1].strip()
+            if not one or not two or not close(r, c, c + 1):
+                continue
+            if (CURRENCY_WORD.fullmatch(one) and AMOUNT_START.match(two) or DEBIT_MARK.fullmatch(two) and AMOUNT_START.match(one.lstrip("$€£¥-("))
+                    or FIRST_GROUP.fullmatch(one) and NEXT_GROUPS.fullmatch(two)):
+                keep, drop = (c + 1, c) if not DEBIT_MARK.fullmatch(two) else (c, c + 1)
+                out[r][keep], out[r][drop] = f"{one} {two}", ""
+                boxes[r, keep] = union(boxes[r, c], boxes[r, c + 1])
+                boxes.pop((r, drop), None)
+                joined.setdefault(drop, Counter())[keep] += 1
+    hidden = {(r + i, c + j) for (r, c), (h, w) in spans.items() for i in range(h) for j in range(w)}
+    for c, into in joined.items():
+        to = into.most_common(1)[0][0]
+        if all(not out[r][c].strip() for r in range(heads, len(out))):
+            for r in range(heads):
+                if out[r][c].strip() and not out[r][to].strip() and not {(r, c), (r, to)} & (hidden | set(spans)):
+                    out[r][to], out[r][c] = out[r][c], ""
+                    if (r, c) in boxes:
+                        boxes[r, to] = boxes.pop((r, c))
+    gone = [c for c in sorted(joined) if all(not out[r][c].strip() and (r, c) not in hidden for r in range(len(out)))]
+    if not gone:
+        return out, spans, boxes
+    keep = [c for c in range(n) if c not in gone]
+    place = {c: i for i, c in enumerate(keep)}
+    shrunk = {}
+    for (r, c), (h, w) in spans.items():
+        width = sum(c <= k < c + w for k in keep)
+        if c in place and width:
+            shrunk[r, place[c]] = (h, width)
+    return [[row[c] for c in keep] for row in out], {k: v for k, v in shrunk.items() if v != (1, 1)}, {(r, place[c]): b for (r, c), b in boxes.items() if c in place}
 
 
 def moved_dollars(cells: list[list[str]]) -> list[list[str]]:
@@ -2278,6 +2350,7 @@ class Page:
     runs_on: bool = False
     over: Over | None = None
     quarters: int = 0  # quarter turns to the left that set the page upright
+    count: Count | None = None  # the numbers beside the lines that count them; they are not among `lines`
 
 
 def page_words(ocr: OCR, lines: list[Line]) -> tuple[str, dict | None]:
@@ -2320,15 +2393,19 @@ class Kit:
     def page(self, number: int, image: Image.Image, dpi: float | None, lines: list[Line], keep: Callable[[Image.Image], object] | None = None) -> tuple[Page, Image.Image]:
         """A page laid out, and its picture as it stands upright."""
         image, lines, quarters = set_upright(image, lines)
-        blocks = layout(image, lines, page_words(self.ocr, lines)[1], self.roles, self.nets, self.line_nets)
-        return Page(number, blocks, lines, image.width, image.height, dpi or max(image.size) / PAGE_LENGTH, keep(image) if keep else None, quarters=quarters), image
+        lines, count = counted(lines, image.width) if LINE_NUMBERS else (lines, None)
+        return Page(number, self.laid(image, lines, count), lines, image.width, image.height, dpi or max(image.size) / PAGE_LENGTH, keep(image) if keep else None,
+                    quarters=quarters, count=count), image
+
+    def laid(self, image: Image.Image, lines: list[Line], count: Count | None) -> list[Block]:
+        return layout(without_ink(image, lines, count), lines, page_words(self.ocr, lines)[1], self.roles, self.nets, self.line_nets)
 
 
 def read_pages(ocr: OCR, path: str | Path, dpi: float | None = None, pages: list[int] | None = None, cores: int | None = None,
                roles: Roles | bool | None = None, keep: Callable[[Image.Image], object] | None = None) -> list[Page]:
     """Read an image file or PDF and lay out each page; `keep` turns each page picture into what its Page holds. With `cores`, that many
     pages are read and laid out at the same time, each in its own process."""
-    from samocr.at_once import documents_at_once
+    from samocr.at_once import documents_at_once, settle
 
     numbers = asked_pages(Path(path), pages) if cores and cores > 1 else []
     if len(numbers) > 1 and (roles is None or isinstance(roles, bool)):
@@ -2339,8 +2416,9 @@ def read_pages(ocr: OCR, path: str | Path, dpi: float | None = None, pages: list
     with threads(cores):
         for n, image, d in page_images(path, dpi, pages):
             page, image = kit.page(n, image, d, ocr.read(image, d), keep)
-            page.over = breaks.next(n, image, page.lines, page.blocks, page_words(ocr, page.lines)[1])
+            page.over = breaks.next(n, without_ink(image, page.lines, page.count), page.lines, page.blocks, page_words(ocr, page.lines)[1])
             done.append(page)
+        settle(kit, path, dpi, done)
     return done
 
 

@@ -38,3 +38,18 @@ def test_a_row_label_covers_the_empty_places_the_votes_give_it():
     place = [(0, 1, 0, 1), (0, 1, 1, 2), (1, 2, 1, 2), (2, 3, 1, 2), (3, 4, 0, 1), (3, 4, 1, 2)]
     tall = votes(6, [(0, 2, 0.4), (0, 3, 0.05)])
     assert stub_rows(place, [False] * 6, tall)[0] == (0, 2, 0, 1)
+
+
+def test_lone_title_spreads_over_the_value_columns():
+    from samocr.table_heads import lone_titles
+    grid = [["", "", "", "Year Ended December 31"], ["", "2005", "2004", "2003"], ["Sales", "10", "9", "8"]]
+    cells, spans = lone_titles(grid, {}, 2)
+    assert cells[0] == ["", "Year Ended December 31", "", ""] and spans == {(0, 1): (1, 3)}
+    assert lone_titles([["", "2005", "", "2004"], ["Sales", "1", "", "2"]], {}, 1) == ([["", "2005", "", "2004"], ["Sales", "1", "", "2"]], {})
+
+
+def test_top_left_cell_runs_down_the_header_rows():
+    from samocr.table_heads import stub_down
+    cells, spans = stub_down([["(In millions)", "Year", ""], ["", "2005", "2004"], ["Sales", "10", "9"]], {(0, 1): (1, 2)}, 2)
+    assert cells[0][0] == "(In millions)" and spans[(0, 0)] == (2, 1)
+    assert stub_down([["A", "x"], ["B", "y"], ["C", "1"]], {}, 2) == ([["A", "x"], ["B", "y"], ["C", "1"]], {})

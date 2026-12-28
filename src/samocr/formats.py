@@ -480,7 +480,7 @@ def stream(data: bytes, extra: bytes = b"") -> bytes:
 
 def page_text(p: Page, k: float, height: float) -> bytes:
     ops = ["BT", "3 Tr"]
-    for line in p.lines:
+    for line in p.lines + (p.count.lines if p.count else []):
         words = [w for w in line.words if w.text.strip()] or ([line] if line.text.strip() else [])
         for i, w in enumerate(words):
             x0, y0, x1, y1 = w.box

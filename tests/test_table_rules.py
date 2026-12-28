@@ -360,3 +360,12 @@ def test_text_on_streaky_paper_is_no_picture():
     assert layout.only_text(gray.astype(np.uint8), box, lines)
     gray[300:420, 450:650] = 30
     assert not layout.only_text(gray.astype(np.uint8), box, lines)
+
+
+def test_amounts_cut_by_a_column_go_back_together():
+    """A currency word, DR or CR, or the first group of 7 866.83 that stands a word space from its amount goes back into its cell."""
+    cells = [["Date", "Amount", "", "Balance", ""], ["01", "Rs.", "1,805.35", "304,229.30", "DR"], ["02", "7", "866.83", "12.00", "CR"]]
+    near = {(r, k): (k * 100.0, 0.0, k * 100 + 90.0, 20.0) for r in range(3) for k in range(5)}
+    assert layout.joined_signs(cells, {}, dict(near), 1)[0] == [["Date", "Amount", "Balance"], ["01", "Rs. 1,805.35", "304,229.30 DR"], ["02", "7 866.83", "12.00 CR"]]
+    far = {(r, k): (k * 300.0, 0.0, k * 300 + 90.0, 20.0) for r in range(3) for k in range(5)}
+    assert layout.joined_signs(cells, {}, far, 1)[0] == cells

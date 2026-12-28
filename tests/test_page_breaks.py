@@ -134,3 +134,38 @@ def test_rows_left_out_on_top_of_the_next_page_go_by_their_columns():
     loose = Block("row", pieces, (100, 100, 600, 130), "Fees (6.4) 1.5")
     pages, _ = mended([[first], [loose, table([["Rent", "7", "6"], ["Total", "55", "44"]], 140, 260)]])
     assert pages[0][0].cells[3:] == [["Fees", "(6.4)", "1.5"], ["Rent", "7", "6"], ["Total", "55", "44"]] and not pages[1]
+
+
+def test_a_statement_goes_on_under_its_bank_and_account_line():
+    """Page 2 of a bank statement repeats the bank and the account number over the table: the table still goes on (the line goes with it)."""
+    first = table([["Date", "Details", "Balance"], ["01/03", "Rent", "1,250.00"], ["02/03", "Fees", "1,240.00"]], 900, 1500, header=True)
+    second = table([["Date", "Details", "Balance"], ["05/03", "Salary", "3,240.00"]], 160, 260, header=True)
+    upper = [text("Harbor Savings Bank", 100), text("Account statement Account no. 4485120036", 150), first]
+    lower = [text("Harbor Savings Bank Account no. 4485120036", 60), second]
+    pages, on = mended([upper, lower])
+    assert pages[1] == [] and pages[0][-1].cells[-1] == ["05/03", "Salary", "3,240.00"]
+    other = [text("Harbor Savings Bank Fund report for the year", 60), second]
+    assert [b.kind for b in mended([upper, other])[0][1]] == ["p", "table"]
+
+
+def test_dated_rows_go_on_in_the_first_pages_columns():
+    """Page 2 of a statement read with other columns (words of one cell split apart) and its heading read again still goes on."""
+    rows = [["Date", "Details", "Amount"], ["01/03", "Rent", "1,250.00"], ["02/03", "Fees", "12.00"], ["03/03", "Shop", "40.10"]]
+    first = table(rows, 900, 1500, columns=[(100, 200), (300, 500), (700, 900)], header=True)
+    second = table([["Date", "Detail", "s", "Amount"], ["05/03", "Salary", "paid", "3,240.00"], ["06/03", "Fees", "", "2.00"],
+                    ["07/03", "Shop", "", "9.50"]], 100, 200, columns=[(100, 200), (300, 380), (400, 500), (700, 900)], header=True)
+    pages, on = mended([[first], [second]])
+    assert [b.kind for b in pages[1]] == [] and on == {1}
+    assert pages[0][0].cells[4:] == [["05/03", "Salary paid", "3,240.00"], ["06/03", "Fees", "2.00"], ["07/03", "Shop", "9.50"]]
+    words = table([["Item", "Detail", "s", "Amount"], ["Salary", "paid", "", "3,240.00"], ["Fees", "", "", "2.00"], ["Shop", "", "", "9.50"]],
+                  100, 200, columns=[(100, 200), (300, 380), (400, 500), (700, 900)], header=True)
+    assert [b.kind for b in mended([[first], [words]])[0][1]] == ["table"]
+
+
+def test_a_reading_across_the_break_that_glues_rows_together_is_left():
+    from samocr.page_breaks import mixed
+    upper = table([["Aggregator", "Score", ""], ["", "GameCube", "Wii"]], 900, 1500, header=True)
+    lower = table([["GameRankings", "81.03%", "68.19%"], ["Metacritic", "80/100", "65/100"]], 100, 200)
+    glued = table([["Aggregator GameRankings", "Score", ""], ["", "GameCube 81.03%", "Wii 68.19%"], ["Metacritic", "80/100", "65/100"]], 900, 1500)
+    whole = table([["Aggregator", "Score", ""], ["", "GameCube", "Wii"], ["GameRankings", "81.03%", "68.19%"]], 900, 1500)
+    assert mixed(glued, upper, lower) and not mixed(whole, upper, lower)

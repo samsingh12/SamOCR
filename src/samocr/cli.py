@@ -23,6 +23,8 @@ def parse_pages(spec: str | None) -> list[int] | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="samocr", description="Read text from scanned pages, photos of documents and PDFs.")
     parser.add_argument("files", nargs="+", help="image files or PDFs")
     parser.add_argument("--dpi", type=float, help="resolution of the input (images: taken from the file, else estimated from the text height; PDFs: rendered at 200)")
@@ -60,8 +62,6 @@ def main(argv: list[str] | None = None) -> int:
         unknown = [f for f in formats if f not in FORMATS]
         if unknown:
             parser.error(f"unknown format {', '.join(unknown)}: choose from {', '.join(FORMATS)}")
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
 
     ocr = OCR(args.models, args.device, tick_boxes=not args.no_boxes, keep_unsure=args.keep_unsure, edge_check=not args.no_edge_check,
               quality=args.quality, turned=args.turned, turn_pages=not args.no_turning)

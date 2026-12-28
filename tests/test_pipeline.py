@@ -198,16 +198,18 @@ def test_the_edge_reader_is_fetched_only_into_the_download_folder(model_folder, 
 
     def fetch(name):
         fetched.append(name)
-        (model_folder / name).write_bytes((model_folder / "recognizer.pt").read_bytes())
+        source = "detector.pt" if name.startswith("detector") else "recognizer.pt"
+        (model_folder / name).write_bytes((model_folder / source).read_bytes())
         return model_folder / name
 
     monkeypatch.setattr(P, "fetch", fetch)
     monkeypatch.setattr(P, "cache_dir", lambda: model_folder / "elsewhere")
     assert OCR(model_folder).edges is None and fetched == []
     monkeypatch.setattr(P, "cache_dir", lambda: model_folder)
-    second = P.SECOND_LOOKS["standard"]
-    assert OCR(model_folder, edge_check=False).edges is None and fetched == [second]
-    assert OCR(model_folder).edges is not None and fetched == [second, "edges.pt"]
+    second, photo = P.SECOND_LOOKS["standard"], P.PHOTO_FILE
+    ocr = OCR(model_folder, edge_check=False)
+    assert ocr.edges is None and ocr.photo_detector is not None and fetched == [photo, second]
+    assert OCR(model_folder).edges is not None and fetched == [photo, second, "edges.pt"]
 
 
 def test_icon_buttons_read_as_numbers_in_front_of_their_words():
@@ -224,7 +226,8 @@ def test_light_and_large_recognizers_are_read_from_their_own_files_and_fetched_o
 
     def fetch(name):
         fetched.append(name)
-        (model_folder / name).write_bytes((model_folder / "recognizer.pt").read_bytes())
+        source = "detector.pt" if name.startswith("detector") else "recognizer.pt"
+        (model_folder / name).write_bytes((model_folder / source).read_bytes())
         return model_folder / name
 
     monkeypatch.setattr(P, "fetch", fetch)
@@ -234,7 +237,7 @@ def test_light_and_large_recognizers_are_read_from_their_own_files_and_fetched_o
     assert fetched == []
     monkeypatch.setattr(P, "cache_dir", lambda: model_folder)
     ocr = OCR(model_folder, edge_check=False, quality=quality)
-    own = [P.RECOGNIZERS[quality]] + [P.SECOND_LOOKS[q] for q in [quality] if q in P.SECOND_LOOKS]
+    own = [P.PHOTO_FILE, P.RECOGNIZERS[quality]] + [P.SECOND_LOOKS[q] for q in [quality] if q in P.SECOND_LOOKS]
     assert fetched == own and ocr.options["quality"] == quality
     assert OCR(model_folder, edge_check=False).options["quality"] == "standard" and fetched == own + [P.SECOND_LOOKS["standard"]]
 

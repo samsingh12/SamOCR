@@ -66,7 +66,8 @@ The 100 validation receipts of [CORD v2](https://github.com/clovaai/cord), photo
 
 | CORD validation | light | standard | large |
 |---|---|---|---|
-| SamOCR 0.1.10 and 0.1.9 | 92.4 | **93.9** | **93.9** |
+| SamOCR 0.1.11 | **93.1** | **96.5** | **96.5** |
+| SamOCR 0.1.10 and 0.1.9 | 92.4 | 93.9 | 93.9 |
 | SamOCR 0.1.8 | 85.8 | 87.5 | 86.4 |
 
 ### Handwriting
@@ -124,6 +125,12 @@ pip install samocr
 No GPU? Install the CPU build of PyTorch first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
 The model files (about 75 MB) download on first use into `~/.cache/samocr` and are checked against `src/samocr/models.json`. The light and large recognizers (6 and 73 MB more) and the three layout files for `--html` and `--to` (45 MB together) download the first time you ask for them. Files that did not change are copied from an earlier version's download when there is one. To use files you already have, set `SAMOCR_MODELS` to their folder.
+
+## Data and privacy
+
+Your files never leave your machine: SamOCR reads everything locally and has no telemetry, usage reports or update check. Its only network use is fetching the model files once, from this repository's releases, and each one is checked against a SHA-256 fingerprint stored in the package. Model files are loaded so that they cannot run code (PyTorch's `weights_only=True`).
+
+To run with no internet, copy the model files into a folder and set `SAMOCR_MODELS` to it: nothing is downloaded then. To fetch them from your own server, set `SAMOCR_MODEL_URL`. `SECURITY.md` has the details and how to report a security problem.
 
 ## Use
 
@@ -184,19 +191,21 @@ How the layout is found:
 - Table networks (`tables.pt`) decide which words share a cell, a row and a column and which cells span several. Drawn lines, pale lines and shaded cells help them, but a table does not need any. New in 0.1.8, another network looks at all the text of a table together and finds the rows that title a section, like "Current assets". In HTML each of them starts a row group, the header rows are the table's head, headings over several columns name their group of columns, and the labels in the first column head their rows, so a screen reader can tell where each cell belongs.
 - Contents pages come out as lists, captions beside a picture stay with it, and footnotes come after the last column. A bullet the reader left out is looked for in the picture.
 - A table, paragraph or list item that runs over the end of a page comes out in one piece, and so does a table that goes on in the next column. Only the searchable PDF and the plain text keep the pages as they are. New in 0.1.10, the end of one page and the start of the next are laid out together as one picture, so a table whose lower part looks different on its own page (fewer columns, a few rows taken for text) is still one table. On 32 annual-report tables that go on over a page break, from documents never used in training, 30 came out as one table and none was joined by mistake (TEDS 0.969).
+- New in 0.1.11, numbers printed beside the lines of a draft, a bill or a court paper are left out of the text (they stay in the searchable PDF).
 - New in 0.1.10, a page that lies on its side or upside down is turned before it is read (`--no-turning` or `OCR(turn_pages=False)` to stop it). On 844 pages that stand, none was turned by mistake.
 
 How it compares, on 90 Word, web and e-book files (30, 40 and 20) printed to PDF and made to look scanned. None of them was used while building it, and each version below was tried on them once. The key is each file's own structure, scored with the measures of [OpenDataLoader Bench](https://github.com/opendataloader-project/opendataloader-bench): reading order, tables (TEDS, on the 40 files that have one) and headings (on the 74 that have them).
 
 | | overall | reading order | tables | headings |
 |---|---|---|---|---|
-| SamOCR 0.1.10 | 0.784 | **0.942** | 0.575 | **0.690** |
-| SamOCR 0.1.9 | **0.785** | **0.942** | 0.580 | **0.690** |
-| SamOCR 0.1.8 | **0.785** | **0.942** | **0.582** | **0.690** |
-| SamOCR 0.1.7 | 0.781 | **0.942** | 0.561 | 0.687 |
-
-0.1.10 is level with 0.1.9 here. Its tables are half a point lower: of the 40 files with tables, 5 lost and 4 gained, most of all one web page whose table went from 0.997 to 0.918.
+| SamOCR 0.1.11 | **0.785** | **0.943** | **0.585** | **0.690** |
+| SamOCR 0.1.10 | 0.784 | 0.942 | 0.575 | **0.690** |
+| SamOCR 0.1.9 | **0.785** | 0.942 | 0.580 | **0.690** |
+| SamOCR 0.1.8 | **0.785** | 0.942 | 0.582 | **0.690** |
+| SamOCR 0.1.7 | 0.781 | 0.942 | 0.561 | 0.687 |
 | Docling 2.150.1 | 0.761 | 0.925 | 0.512 | 0.684 |
+
+New in 0.1.11, a table over a page break whose two halves had been glued into the wrong cells, and numbered headings that had been read as a table, are right again: tables are a point higher than in 0.1.10.
 
 Tables alone, 460 of them on 400 more pages made to look scanned: annual reports and medical articles from [FinTabNet](https://developer.ibm.com/exchanges/data/all/fintabnet/) and [PubTables-1M](https://github.com/microsoft/table-transformer), whose cells are known. No page comes from a document that any training set holds. 1.0 means every cell, span and word is right (TEDS), and a table that was not found counts as 0. "No mistake" counts the tables whose rows, columns and spans are all right.
 
@@ -204,14 +213,16 @@ The answer keys of these two sets were made by matching each table with the docu
 
 | | annual reports (254 tables) | no mistake | medical articles (206 tables) | no mistake |
 |---|---|---|---|---|
-| SamOCR 0.1.10 large | **0.950** | 87.0% | **0.936** | 80.1% |
-| SamOCR 0.1.10 | **0.950** | **87.4%** | 0.933 | **81.1%** |
-| SamOCR 0.1.9 large | **0.950** | 87.0% | 0.928 | 78.6% |
+| SamOCR 0.1.11 large | **0.951** | 87.4% | **0.936** | 80.1% |
+| SamOCR 0.1.11 | **0.951** | **87.8%** | 0.933 | **81.1%** |
+| SamOCR 0.1.10 large | 0.950 | 87.0% | **0.936** | 80.1% |
+| SamOCR 0.1.10 | 0.950 | 87.4% | 0.933 | **81.1%** |
+| SamOCR 0.1.9 large | 0.950 | 87.0% | 0.928 | 78.6% |
 | SamOCR 0.1.9 | 0.947 | 85.4% | 0.928 | 79.6% |
 | SamOCR 0.1.8 | 0.939 | 84.6% | 0.918 | 77.7% |
 | Docling 2.150.1 | 0.846 | 11.0% | 0.772 | 26.2% |
 
-On all 491 tables, wrong keys included, as in 0.1.9's README: 0.1.10 0.938 and 85.1% on annual reports, 0.908 and 73.0% on articles (0.1.9: 0.935 and 83.1%, 0.903 and 71.3%). The table numbers of 0.1.8's README (0.919 and 0.887) came from pages that shared documents with the table networks' training and were about 1 to 2 points too high.
+The table numbers of 0.1.8's README (0.919 and 0.887) came from pages that shared documents with the table networks' training and were about 1 to 2 points too high.
 
 
 On the 200 OpenDataLoader Bench pages I built it on, also made to look scanned, it gets 0.938 overall against 0.888 for Docling (0.1.7: 0.934). Weak spots: tables inside tables, forms with boxes side by side, narrow columns of text side by side that are sometimes read across, words inside charts and screenshots that come out as text, and bold lines that look like headings but were not meant as one.
@@ -240,6 +251,7 @@ It reads the page several times, so a sheet takes about five times as long. Tole
 | file | what it is | size |
 |---|---|---|
 | `detector.pt` | line detector, 0.6 M parameters | 1.3 MB |
+| `detector_photo.pt` | line detector for photographs (receipts), same size, used only for pages that look photographed | 1.3 MB |
 | `recognizer.pt` | line recognizer, standard size, 3.8 M parameters | 7.7 MB |
 | `recognizer_tall.pt` | second look for standard, reads lines 64 pixels high, 9.2 M parameters | 18.5 MB |
 | `recognizer_light.pt` | light recognizer, 2.9 M parameters, only downloaded when used | 5.8 MB |
@@ -256,7 +268,7 @@ Without `char_counts.npz` or `words.npz` you get the plain network output.
 
 ## Training data
 
-- Line detector: page images from DocLayNet (CDLA-Permissive-1.0).
+- Line detector: page images from DocLayNet (CDLA-Permissive-1.0). The photo line detector was also taught on the training receipts of CORD v2 (CC BY 4.0) and made-up receipts.
 - Page finder: DocLayNet's labelled pages (CDLA-Permissive-1.0).
 - Line recognizer: text lines from DocLayNet and FinTabNet (CDLA-Permissive-1.0), the training receipts of CORD v2 (CC BY 4.0), one-line table cells of PubTables-1M articles (CDLA-Permissive-2.0), Wikipedia text (CC BY-SA 4.0) and public-domain books printed in open fonts, NIST Special Database 19, GNHK (GoodNotes, CC BY 4.0), and other public documents and handwriting collections.
 - Character counts and word list: counted from Wikipedia (CC BY-SA 4.0). Only the counts are stored, no text.
@@ -291,7 +303,7 @@ pip install -e ".[test]"
 pytest -q
 ```
 
-`UPDATING.md` has how changes and new model files are published.
+`CONTRIBUTING.md` has how to report a problem or send a change, and `UPDATING.md` how changes and new model files are published.
 
 ## License
 

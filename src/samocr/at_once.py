@@ -15,7 +15,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from samocr.html import Breaks, Kit, Page, page_images, page_words, turned_left
+from samocr.html import Block, Breaks, Kit, Page, page_images, page_words, turned_left
+from samocr.line_numbers import by_others, without_ink
 from samocr.pipeline import OCR, with_parent
 from samocr.seams import Over, flow, worth_a_look
 
@@ -40,12 +41,48 @@ def page_job(job: tuple[str, int, float | None]) -> Page:
 
 def look_job(job: tuple[str, float | None, Page, Page]) -> bytes:
     """Looks over the page break between two pages of a document in a process of its own."""
-    path, dpi, upper, lower = job
-    kit, breaks = WORKER[0], Breaks(WORKER[0].roles, WORKER[0].nets, WORKER[0].line_nets)
-    words = page_words(kit.ocr, lower.lines)[1]
+    return sent(looked_over(WORKER[0], *job), parts_of(*job[2:]))
+
+
+def again_job(job: tuple[str, float | None, Page]) -> list[Block]:
+    """Lays out a page of a document again, in a process of its own."""
+    return laid_again(WORKER[0], *job)
+
+
+def looked_over(kit: Kit, path: str | Path, dpi: float | None, upper: Page, lower: Page) -> Over | None:
+    """The look over the page break between two pages of a document."""
+    breaks, words = Breaks(kit.roles, kit.nets, kit.line_nets), page_words(kit.ocr, lower.lines)[1]
     for page in upper, lower:
-        over = breaks.next(page.number, upright(path, dpi, page), page.lines, page.blocks, words)
-    return sent(over, parts_of(upper, lower))
+        image = without_ink(upright(path, dpi, page), page.lines, page.count)
+        over = breaks.next(page.number, image, page.lines, page.blocks, words)
+    return over
+
+
+def laid_again(kit: Kit, path: str | Path, dpi: float | None, page: Page) -> list[Block]:
+    """The blocks of a page whose line numbers are known by now."""
+    return kit.laid(upright(path, dpi, page), page.lines, page.count)
+
+
+def known_by_others(pages: list[Page]) -> list[int]:
+    """Takes the line numbers out of the lines of those pages that show them only beside the pages before and after; which pages these are."""
+    found = by_others([(p.number, p.lines, p.width, p.count) for p in pages])
+    for k, (lines, count) in found.items():
+        pages[k].lines, pages[k].count = lines, count
+    return sorted(found)
+
+
+def breaks_beside(which: list[int], pages: list[Page]) -> list[int]:
+    """The page breaks before and after these pages, each named by the page behind it."""
+    return sorted({n for k in which for n in (k, k + 1) if 0 < n < len(pages)})
+
+
+def settle(kit: Kit, path: str | Path, dpi: float | None, pages: list[Page]) -> None:
+    """Lays out again what the whole document shows to have line numbers, and looks over the page breaks there once more."""
+    again = known_by_others(pages)
+    for k in again:
+        pages[k].blocks = laid_again(kit, path, dpi, pages[k])
+    for n in breaks_beside(again, pages):
+        pages[n].over = looked_over(kit, path, dpi, pages[n - 1], pages[n]) if broken(pages[n - 1], pages[n]) else None
 
 
 def upright(path: str | Path, dpi: float | None, page: Page) -> Image.Image:
@@ -88,36 +125,57 @@ def documents_at_once(ocr: OCR, paths: list[str | Path], dpi: float | None, numb
     documents: list[list[Page | None]] = [[None] * len(ns) for ns in numbers]
     left = [len(ns) for ns in numbers]  # jobs that each document still waits for
     failed: dict[int, Exception] = {}
-    todo = iter([(d, k, False) for d, ns in enumerate(numbers) for k in range(len(ns))])
-    looks: deque[tuple[int, int, bool]] = deque()
-    running: dict[Future, tuple[int, int, bool]] = {}
+    todo = iter([(d, k, "page") for d, ns in enumerate(numbers) for k in range(len(ns))])
+    first: deque[tuple[int, int, str]] = deque()  # looks, and pages to lay out again
+    again: dict[int, list[int]] = {}  # the pages of a document that are laid out again
+    running: dict[Future, tuple[int, int, str]] = {}
     processes, sent_too = max(1, min(cores, sum(left))), portable(keep)
     pool = ProcessPoolExecutor(processes, multiprocessing.get_context("spawn"), start_worker,
                                (ocr.options, max(1, cores // processes), roles, keep if sent_too else None))
 
-    def start(d: int, k: int, look: bool) -> Future:
-        if not look:
+    def start(d: int, k: int, kind: str) -> Future:
+        if kind == "page":
             return pool.submit(page_job, (str(paths[d]), numbers[d][k], dpi))
-        upper, lower = (replace(page, picture=None, over=None) for page in documents[d][k - 1:k + 1])
-        return pool.submit(look_job, (str(paths[d]), dpi, upper, lower))
+        given = [replace(page, picture=None, over=None) for page in documents[d][k - (kind == "look"):k + 1]]
+        return pool.submit(look_job if kind == "look" else again_job, (str(paths[d]), dpi, *given))
 
-    def finish(result: Page | bytes, d: int, k: int, look: bool) -> None:
+    def look_over(d: int, breaks: list[int]) -> None:
+        for n in breaks:
+            if broken(documents[d][n - 1], documents[d][n]):
+                first.append((d, n, "look"))
+                left[d] += 1
+
+    def settled(d: int) -> bool:
+        """Whether a document with no job left is ready. The first time, the pages that the others show to have line numbers are laid out
+        again; when they are, the page breaks beside them are looked over once more."""
+        if d not in again:
+            again[d] = known_by_others(documents[d])
+            first.extend((d, k, "again") for k in again[d])
+            left[d] += len(again[d])
+        elif again[d]:
+            beside, again[d] = breaks_beside(again[d], documents[d]), []
+            for n in beside:
+                documents[d][n].over = None
+            look_over(d, beside)
+        return not left[d]
+
+    def finish(result: Page | bytes | list[Block], d: int, k: int, kind: str) -> None:
         pages = documents[d]
-        if look:
+        if kind == "look":
             pages[k].over = taken_back(result, parts_of(pages[k - 1], pages[k]))
+            return
+        if kind == "again":
+            pages[k].blocks = result
             return
         pages[k] = result
         if not sent_too:
             result.picture = keep(upright(paths[d], dpi, result))
-        for n in k, k + 1:
-            if 0 < n < len(pages) and pages[n - 1] and pages[n] and broken(pages[n - 1], pages[n]):
-                looks.append((d, n, True))
-                left[d] += 1
+        look_over(d, [n for n in breaks_beside([k], pages) if pages[n - 1] and pages[n]])
 
     try:
         for d, pages in enumerate(documents):
-            while left[d] and d not in failed:
-                while len(running) < AHEAD * processes and (job := looks.popleft() if looks else next(todo, None)):
+            while d not in failed and (left[d] or not settled(d)):
+                while len(running) < AHEAD * processes and (job := first.popleft() if first else next(todo, None)):
                     running[start(*job)] = job
                 for done in wait(running, return_when=FIRST_COMPLETED).done:
                     job = running.pop(done)
