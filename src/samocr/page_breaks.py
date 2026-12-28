@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import difflib
 import re
+from collections import Counter
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -10,6 +11,7 @@ from samocr.pipeline import Line
 
 if TYPE_CHECKING:
     from samocr.html import Block
+    from samocr.seams import Over
 
 LOW = 0.6
 SAME_HEAD = 0.85
@@ -48,22 +50,35 @@ def joined(lines: list[Line], words: dict | None = None) -> str:
     return out
 
 
-def mended(pages: list[list[Block]], words: dict | None = None) -> tuple[list[list[Block]], set[int]]:
+def mended(pages: list[list[Block]], words: dict | None = None, looks: list[Over | None] | None = None) -> tuple[list[list[Block]], set[int]]:
     """Each page's blocks, with what a page break cut in two whole on the page where it starts; and the numbers (from 0) of the
-    pages whose text goes on from the page before."""
+    pages whose text goes on from the page before. `looks` holds for each page what seams.look_over saw at the break before it (None:
+    not looked at), which then says whether a table goes on."""
     out = [list(blocks) for blocks in pages]
     low = max((b.box[3] for blocks in pages for b in blocks if b.kind not in ("head", "foot")), default=0.0)
     on: set[int] = set()
+    into: dict[int, tuple[int, Block]] = {}
     open_ = None
     for k, blocks in enumerate(out):
         flow = [b for b in blocks if b.kind not in ("head", "foot")]
         if not flow:
             open_ = None
             continue
-        if open_ is not None:
+        look = looks[k] if looks and k and of_these(looks[k], pages[k - 1], pages[k]) else None
+        seen = look is not None and look.table is not None and looked_together(out, pages, k, look, into)
+        if seen:
+            at, whole, last = seen
+            left = [b for b in out[k] if b.kind not in ("head", "foot")]
+            if not left or left[0] is not flow[0]:
+                on.add(k)
+            flow = left
+            if not flow:
+                open_ = at, whole, last, whole, []
+                continue
+        elif open_ is not None:
             at, start, last, own, below = open_
             first, whole, gone = flow[0], None, []
-            if start.kind == "table" and last.box[3] >= LOW * low:
+            if start.kind == "table" and last.box[3] >= LOW * low and (look is None or look.headed or look.blind or look.touching and not first.header):
                 lead = (first, []) if first.kind == "table" else head_labels(flow)
                 if lead is not None:
                     first, above = lead
@@ -71,6 +86,7 @@ def mended(pages: list[list[Block]], words: dict | None = None) -> tuple[list[li
                     if made:
                         whole, gone = made[-1], above
                         out[at] = [x for b in out[at] if not any(b is y for y in below) for x in (made if b is own else [b])]
+                        into[id(first)] = at, whole
             elif start.kind in ("p", "li"):
                 first = next((b for b in flow[:3] if b.kind != "figure"), first)
                 if first.kind == "p" and runs_on(start, first):
@@ -94,6 +110,175 @@ def mended(pages: list[list[Block]], words: dict | None = None) -> tuple[list[li
         else:
             open_ = k, body[-1], body[-1], body[-1], []
     return out, on
+
+
+def columns_of(b: Block) -> int:
+    return len(b.cells[0]) if b.cells else 0
+
+
+def of_these(look: Over | None, upper: list[Block], lower: list[Block]) -> bool:
+    """Whether `look` was taken of these very blocks of two pages: copies of them (pages stored one by one and loaded again) are others."""
+    return look is not None and all(any(b is x for x in blocks) for side, blocks in ((look.upper, upper), (look.lower, lower)) for b, _ in side.stays)
+
+
+def looked_together(out: list[list[Block]], pages: list[list[Block]], k: int, look: Over, into: dict[int, tuple[int, Block]]) -> tuple[int, Block, Block] | None:
+    """Puts the table that `look` saw going on from page k - 1 to page k on the page where it starts, and takes its parts from both; the
+    number of that page, the table and its last part. None when its parts do not go together. Where the pages' own tables have as many
+    columns as each other and the look did not have all of the table in sight or saw other columns, they stand, one under the other, and
+    `alone`, without lines around them that the look took, where its reading and theirs share no row."""
+    upper, lower = ([b for b, _ in side.stays if b.kind == "table"] for side in (look.upper, look.lower))
+    at, base = into.get(id(upper[0]), (k - 1, upper[0])) if upper else (k - 1, None)
+    whole, with_upper, with_lower = look.table, False, False
+    alike = len(upper) == len(lower) == 1 and columns_of(base) == columns_of(lower[0]) > 0
+    stacked = lambda: (put_under(base, lower[0], repeats(lower[0], look.again), upper[0]), True, True)
+    alone = False
+    if alike and not look.others and (look.upper.cut or look.lower.cut or columns_of(whole) != columns_of(base)):
+        whole, with_upper, with_lower = stacked()
+    if base is not None and not with_upper and (at < k - 1 or look.upper.cut or look.upper.left):
+        both = united(base, whole, look.again)
+        if both is None and (at < k - 1 or look.upper.cut):
+            if not alike:
+                return None
+            (whole, with_upper, with_lower), alone = stacked(), True
+        else:
+            whole, with_upper = both or whole, both is not None
+    if lower and not with_lower and (look.lower.cut or look.lower.left):
+        both = united(whole, lower[-1], look.again)
+        if both is None and look.lower.cut:
+            if not alike:
+                return None
+            (whole, with_upper, with_lower), alone = stacked(), True
+        else:
+            whole, with_lower = both or whole, both is not None
+    if base is not None and base.caption:
+        whole = replace(whole, caption=base.caption, above=base.above)
+    above, below = ({id(b): left for b, left in side.stays if not alone or b.kind == "table"} for side in (look.upper, look.lower))
+    kept = lambda b, left, whole_part: [b] if id(b) not in left else [] if b.kind == "table" and whole_part else left[id(b)]
+    rest, placed = [], at < k - 1
+    for b in out[k - 1]:
+        parts = kept(b, above, with_upper)
+        if not placed and id(b) in above:
+            over = [x for x in parts if x.box[1] < whole.box[1]]
+            rest += [*over, whole, *(x for x in parts if not any(x is y for y in over))]
+            placed = True
+        else:
+            rest += parts
+    out[k - 1] = rest
+    if at < k - 1:
+        out[at] = [whole if b is base else b for b in out[at]]
+    out[k] = [x for b in out[k] for x in kept(b, below, with_lower)]
+    for b in lower:
+        into[id(b)] = at, whole
+    return at, whole, lower[-1] if lower else whole
+
+
+def repeats(b: Block, again: list[str]) -> int:
+    """How many rows on top of a table say only what the repeated rows `again` say."""
+    known, n = Counter(plain(w) for text in again for w in text.split()), 0
+    for row in b.cells[:-1]:
+        words = Counter(plain(w) for text in row for w in text.split() if plain(w))
+        if sum((words & known).values()) < SAME_HEAD * sum(words.values()):
+            break
+        n += 1
+    return n
+
+
+def put_under(one: Block, two: Block, skip: int, last: Block) -> Block:
+    """The table `one`, whose last piece is `last`, with the rows of the piece `two` of the next page under it, but for the first `skip`;
+    a row that the page break cut in two is one again."""
+    a, b = [list(row) for row in one.cells], two.cells[skip:]
+    spans = {(r - skip, c): size for (r, c), size in two.spans.items() if r >= skip}
+    if cut_row(a, one.spans, b, spans):
+        a[-1] = [joined([Line(x, last.box, 1.0), Line(y, two.box, 1.0)]) if x and y else x or y for x, y in zip(a[-1], b[0])]
+        b, spans = b[1:], {(r - 1, c): size for (r, c), size in spans.items() if r >= 1}
+    return replace(one, cells=a + b, spans=one.spans | {(r + len(a), c): size for (r, c), size in spans.items()}, lines=one.lines + two.lines,
+                   marks=one.marks + two.marks)
+
+
+def common_columns(one: Block, two: Block, pairs: list[tuple[int, int]]) -> tuple[list[int], list[int], int] | None:
+    """Where the columns of two readings of a table stand on one grid, from the rows `pairs` that both hold; None when they cross."""
+    votes: Counter = Counter()
+    for i, j in pairs:
+        a, b = ([(c, plain(text)) for c, text in enumerate(row) if plain(text)] for row in (one.cells[i], two.cells[j]))
+        if [x for _, x in a] == [x for _, x in b]:
+            votes.update((c, d) for (c, _), (d, _) in zip(a, b))
+    same: dict[int, int] = {}
+    for (c, d), _ in votes.most_common():
+        if c not in same and d not in same.values():
+            same[c] = d
+    steps = sorted(same.items())
+    if not steps or any(a[1] >= b[1] for a, b in zip(steps, steps[1:])):
+        return None
+    n, m = len(one.cells[0]), len(two.cells[0])
+    at, of, size, c, d = [], [], 0, 0, 0
+    for x, y in [*steps, (n, m)]:
+        if x - c == y - d:
+            at += range(size, size + x - c)
+            of += range(size, size + x - c)
+            size += x - c
+        else:
+            at += range(size, size + x - c)
+            size += x - c
+            of += range(size, size + y - d)
+            size += y - d
+        if x < n:
+            at.append(size)
+            of.append(size)
+            size += 1
+        c, d = x + 1, y + 1
+    return at, of, size
+
+
+def held_in(text: str, other: str) -> float:
+    """The share of the letters and digits of `text` that `other` has in the same order."""
+    return sum(m.size for m in difflib.SequenceMatcher(None, text, other, autojunk=False).get_matching_blocks()) / len(text) if text else 1.0
+
+
+def united(one: Block, two: Block, again: list[str]) -> Block | None:
+    """Two readings of one table, of which `two` goes on where `one` ends, as one table: rows that both hold as `two` has them, the rows
+    `again` (headings repeated after a page break) left out. None when they share no row or their columns do not go together."""
+    if not one.cells or not two.cells:
+        return None
+    x, y = ([plain("".join(row)) for row in b.cells] for b in (one, two))
+    steps = difflib.SequenceMatcher(None, x, y, autojunk=False).get_opcodes()
+    pairs = [(i0 + n, j0 + n) for tag, i0, i1, j0, _ in steps if tag == "equal" for n in range(i1 - i0) if x[i0 + n]]
+    places = common_columns(one, two, pairs) if pairs else None
+    if places is None:
+        return None
+    at, of, size = places
+    repeats = [plain(CONTINUED.sub(" ", text)) for text in again]
+    old = lambda j: any(held_in(y[j], r) >= SAME_HEAD and held_in(r, y[j]) >= SAME_HEAD for r in repeats) if y[j] else False
+    rows: list[tuple[int, int]] = []
+    for tag, i0, i1, j0, j1 in steps:
+        mine, new = [(0, i) for i in range(i0, i1)], [(1, j) for j in range(j0, j1) if tag == "equal" or not old(j)]
+        if tag == "equal":
+            rows += new
+        elif tag == "delete":
+            rows += mine
+        elif tag == "insert":
+            rows += new
+        else:
+            a, b = "".join(x[i0:i1]), "".join(y[j] for _, j in new)
+            rows += new if held_in(a, b) >= SAME_HEAD else mine if held_in(b, a) >= SAME_HEAD else mine + new
+    grids = [widened(b.cells, b.spans, where, size) for b, where in ((one, at), (two, of))]
+    cells = [grids[k][0][r] for k, r in rows]
+    place = {source: r for r, source in enumerate(rows)}
+    spans = {}
+    for k, (_, own) in enumerate(grids):
+        for (r, c), (h, w) in own.items():
+            if (k, r) in place:
+                start = place[(k, r)]
+                high = next((n for n in range(1, h) if start + n >= len(rows) or rows[start + n] != (k, r + n)), h)
+                if (high, w) != (1, 1):
+                    spans[(start, c)] = high, w
+    sides: list = [None] * size
+    for b, where in ((two, of), (one, at)):
+        for c, side in zip(where, b.columns if len(b.columns) == len(where) else []):
+            sides[c] = side or sides[c]
+    head = next((n for n, (k, r) in enumerate(rows) if r >= (one, two)[k].header), 0)
+    known = {id(line) for line in one.lines}
+    return replace(one, cells=cells, spans=spans, columns=sides, header=head, lines=one.lines + [line for line in two.lines if id(line) not in known],
+                   marks=one.marks + [m for m in two.marks if m not in one.marks])
 
 
 def label(b: Block) -> bool:
@@ -281,14 +466,7 @@ def longer(start: Block, last: Block, first: Block) -> list[Block] | None:
     if not heads and (one_cell(a[0]) and one_cell(b[0]) and not b[0][0].rstrip().endswith(":") or start.header and first.header and all(first.cells[0])
                       and not figures(first.cells[0])) or heads == len(b):
         return None
-    b = b[heads:]
-    sb = {(r - heads, c): s for (r, c), s in sb.items() if r >= heads}
-    a = [list(row) for row in a]
-    if cut_row(a, sa, b, sb):
-        a[-1] = [joined([Line(x, last.box, 1.0), Line(y, first.box, 1.0)]) if x and y else x or y for x, y in zip(a[-1], b[0])]
-        b, sb = b[1:], {(r - 1, c): s for (r, c), s in sb.items() if r >= 1}
-    whole = replace(start, cells=a + b, spans={**sa, **{(r + len(a), c): s for (r, c), s in sb.items()}}, lines=start.lines + first.lines,
-                    columns=sides, marks=start.marks + first.marks)
+    whole = put_under(replace(start, cells=a, spans=sa, columns=sides), replace(first, cells=b, spans=sb), heads, last)
     return [before, whole] if before else [whole]
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,16 @@ def unpack(words: np.ndarray) -> list[str]:
     return (words.tobytes().decode("utf-8") if words.dtype == np.uint8 else str(words)).split("\n")
 
 
+def load_lexicon(path: str | Path) -> Lexicon:
+    """The word lists of a file: the same object for all recognizers of a process."""
+    return _loaded(str(path), Path(path).stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=2)
+def _loaded(path: str, _changed: int) -> Lexicon:
+    return Lexicon(path)
+
+
 class Lexicon:
     def __init__(self, path: str | Path, language: str = "en"):
         self.path, self.others = Path(path), {}
@@ -44,10 +55,13 @@ class Lexicon:
             idx = np.flatnonzero(lengths == n)
             if not len(idx):
                 continue
-            codes = np.array([[ord(c) for c in words[j]] for j in idx], np.int32)
-            folded = np.array([[fold(c) for c in words[j]] for j in idx], np.int32)
-            hist = np.stack([(folded % 32 == v).sum(1) for v in range(32)], 1).astype(np.int8)
-            self.by_length[n] = ([words[j] for j in idx], codes, folded, hist, np.log(freqs[idx]))
+            same = [words[j] for j in idx]
+            codes = np.frombuffer("".join(same).encode("utf-32-le", "surrogatepass"), "<i4").astype(np.int32).reshape(len(idx), n)
+            letters, place = np.unique(codes, return_inverse=True)
+            folded = np.array([fold(chr(c)) for c in letters], np.int32)[place].reshape(codes.shape)
+            slots = np.arange(len(idx))[:, None] * 32 + folded % 32
+            hist = np.bincount(slots.ravel(), minlength=32 * len(idx)).reshape(-1, 32).astype(np.int8)
+            self.by_length[n] = (same, codes, folded, hist, np.log(freqs[idx]))
         self.cache: dict[tuple[str, int], list[tuple[str, float, float]]] = {}
 
     def language(self, texts: list[str]) -> str:
@@ -69,11 +83,13 @@ class Lexicon:
 
     def near(self, word: str, max_edits: int) -> list[tuple[str, float, float]]:
         key = (word, max_edits)
-        if key not in self.cache:
+        found = self.cache.get(key)
+        if found is None:
+            found = sorted(self.candidates(word, max_edits), key=lambda c: 4 * c[2] - c[1])[:MAX_CANDIDATES]
             if len(self.cache) >= CACHE_SIZE:
                 self.cache.clear()
-            self.cache[key] = sorted(self.candidates(word, max_edits), key=lambda c: 4 * c[2] - c[1])[:MAX_CANDIDATES]
-        return self.cache[key]
+            self.cache[key] = found
+        return found
 
     def candidates(self, word: str, max_edits: int) -> list[tuple[str, float, float]]:
         codes = [ord(c) for c in word]

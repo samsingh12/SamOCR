@@ -118,3 +118,13 @@ def test_a_caption_above_its_picture_stays_above():
         assert (text.index("*Figure 1*") < text.index("![")) == above
         xml = zipfile.ZipFile(io.BytesIO(F.docx(found, "t"))).read("word/document.xml").decode("utf-8")
         assert (xml.index("Figure 1") < xml.index("<w:drawing")) == above
+
+
+def test_words_inside_a_picture_stay_in_plain_text_and_in_the_workbook():
+    found = pages()
+    assert "A red square\nFigure 1" in F.text(found, "t")
+    found[0].blocks[-1].above, found[0].blocks[-1].lines = True, [line("Sales", 110, 460, 160, 480), line("2024", 110, 500, 160, 520)]
+    assert "Figure 1\nSales\n2024" in F.text(found, "t")
+    book = zipfile.ZipFile(io.BytesIO(F.xlsx(found, "t")))
+    words = "".join(book.read(name).decode("utf-8") for name in book.namelist() if "sheet" in name or "shared" in name.lower())
+    assert "Sales 2024" in words and "Figure 1" in words

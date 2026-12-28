@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from samocr.detector import Box
+from samocr.ready import ready
 
 H, W = 256, 192
 OWN_STEP = 4
@@ -61,7 +62,7 @@ class Roles:
             net = RoleNet(tuple(part["widths"]), len(NAMES) + 4 * part.get("edges", 0), stride=part.get("stride", 2), attend=part.get("attend", 0))
             net.load_state_dict(part["state"])
             net.size = tuple(part.get("size", (H, W)))
-            self.nets.append(net.eval())
+            self.nets.append(ready(net))
 
     def page(self, gray: np.ndarray, boxes: list[Box]) -> np.ndarray:
         return self.look(gray, boxes)[0]

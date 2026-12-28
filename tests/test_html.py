@@ -1,8 +1,9 @@
 import numpy as np
 from PIL import Image
 
-from samocr.html import Block, column_groups, dotted, export, known_heading, named_table, numbered_heads, row_labels, to_html, without_edges
+from samocr.html import Block, column_groups, dotted, export, known_heading, last_row, layout, named_table, next_picture, numbered_heads, only_text, pictures, row_labels, seen_pictures, side_captions, to_html, without_edges
 from samocr.pipeline import Line
+from samocr.roles import NAMES
 
 
 def line(text: str, x0: float, y0: float, x1: float, h: float = 20, row: int = 0) -> Line:
@@ -331,3 +332,101 @@ def test_a_dollar_sign_read_after_its_amount_goes_to_the_next_amount_or_before_i
     assert moved_dollars([["Total", "1,246,120 $", "187"]]) == [["Total", "1,246,120", "$ 187"]]
     assert moved_dollars([["", "165 $", "$ 8"]]) == [["", "$ 165", "$ 8"]]
     assert moved_dollars([["Notes $", "12", ""], ["a", "12 $", "", "5"]]) == [["Notes $", "12", ""], ["a", "12 $", "", "5"]]
+
+
+def grey_page(shade: int = 206) -> tuple[np.ndarray, list[Line]]:
+    """A scan on grey paper with its grain: five lines of text at the top, the rest empty."""
+    gray = np.clip(np.random.default_rng(3).normal(shade, 5, (1100, 850)), 0, 255).astype(np.uint8)
+    lines = [line("Words enough to make a line of the text on this page of grey paper.", 80, 80 + 30 * r, 700, row=r) for r in range(5)]
+    for text in lines:
+        gray[int(text.box[1]) + 4:int(text.box[3]) - 4, 80:700:3] = 60
+    return gray, lines
+
+
+def test_empty_grey_paper_is_no_picture_and_a_drawing_on_it_is_one():
+    gray, lines = grey_page()
+    assert pictures(gray, lines, 20.0) == []
+    gray[500:503, 200:600] = gray[797:800, 200:600] = 70
+    gray[500:800, 200:203] = gray[500:800, 597:600] = 70
+    gray[560:740, 260:400] = 110
+    box, = pictures(gray, lines, 20.0)
+    assert np.abs(np.array(box) - (200, 500, 600, 800)).max() < 25
+
+
+def test_dirt_on_a_scan_is_no_picture():
+    gray, lines = grey_page()
+    for y, x in np.random.default_rng(4).integers(0, 840, (900, 2)):
+        gray[y + 250:y + 252, x:x + 2] = 40
+    assert pictures(gray, lines, 20.0) == []
+
+
+def test_tinted_rows_of_a_table_are_no_picture():
+    gray, lines = grey_page()
+    for r in range(4):
+        gray[500 + 60 * r:530 + 60 * r, 200:600] -= 24
+    gray[500:740, 215:218] = 60
+    assert only_text(gray, (200.0, 500.0, 600.0, 740.0), [])
+    gray[520:700, 300:420] = 90
+    assert not only_text(gray, (200.0, 500.0, 600.0, 740.0), [])
+
+
+def test_a_bar_at_the_edge_of_the_page_leaves_the_numbers_beside_it_alone():
+    gray, lines = page(), [line(f"{r}2.5", 640, 300 + 30 * r, 690, row=r) for r in range(6)]
+    gray[200:900, 710:850] = 150
+    box, = pictures(gray, lines, 20.0)
+    assert box[0] > 695
+
+
+def test_pictures_come_from_the_page_finders_map_and_from_ink_it_does_not_explain():
+    gray, chances = page(850, 1100), np.zeros((len(NAMES), 110, 85), np.float32)
+    seen, table = chances[NAMES.index("picture")], chances[NAMES.index("table")]
+    seen[20:40, 10:50], seen[22:38, 12:48] = 0.85, 0.97  # sure at its heart
+    seen[50:60, 10:50] = 0.9  # never sure
+    seen[90:105, 10:50] = 0.99  # full of text
+    table[70:80, 10:50] = 1
+    text = [line("A page of words that the finder takes for a picture of words", 100, 900 + 30 * r, 500, h=28, row=r) for r in range(5)]
+    gray[620:680, 600:800] = 60
+    gray[640:660, 640:700] = 200
+    plain, drawn, ruled, again = (600.0, 200.0, 800.0, 300.0), (590.0, 610.0, 810.0, 690.0), (100.0, 700.0, 500.0, 800.0), (110.0, 210.0, 480.0, 380.0)
+    gray[200:300, 600:800] = 90
+    assert seen_pictures(gray, chances, text, [plain, drawn, ruled, again]) == [(100.0, 200.0, 500.0, 400.0), drawn]
+
+
+def test_pieces_right_under_a_table_that_line_up_with_its_columns_are_its_last_row():
+    lines = [line("Life", 100, 200, 160), line("Pays when the holder dies", 400, 200, 700)]
+    table = Block("table", lines, (100.0, 200.0, 700.0, 220.0), cells=[["Life", "Pays when the holder dies"]], columns=[(100.0, 160.0), (400.0, 700.0)])
+    row = lambda y, *parts: Block("row", [line(t, x, y, x + 10 * len(t)) for t, x in parts], (parts[0][1], y, parts[-1][1] + 10 * len(parts[-1][0]), y + 20.0))
+    assert last_row(row(250, ("Credit Insurance", 101), ("Pays a loan", 398)), table, 20.0)
+    assert not last_row(row(250, ("(1)", 100), ("Without the riders", 400)), table, 20.0)  # a footnote
+    assert not last_row(row(250, ("Credit Insurance", 100), ("Pays a loan", 340)), table, 20.0)  # no column there
+    assert not last_row(row(290, ("Credit Insurance", 100), ("Pays a loan", 400)), table, 20.0)  # too far down
+
+
+def test_captions_of_two_pictures_side_by_side_go_to_their_own_picture():
+    row = lambda y, *parts: Block("row", [line(t, x, y, x + 9 * len(t)) for t, x in parts], (100.0, y, 700.0, y + 20.0))
+    text = Block("p", [line("The next paragraph of the page runs over its whole width", 100, 420, 700)], (100.0, 420.0, 700.0, 440.0), text="The next paragraph")
+    left, right = Block("figure", box=(100.0, 100.0, 350.0, 300.0)), Block("figure", box=(450.0, 100.0, 700.0, 300.0))
+    pair = row(320, ("Figure 1. The left", 100), ("Figure 2. The right", 450))
+    blocks = side_captions([pair, row(344, ("one of two", 100), ("one of two", 450)), text], [left, right], None, 20.0)
+    assert [[x.text for x in b.lines] for b in blocks[:2]] == [["Figure 1. The left", "one of two"], ["Figure 2. The right", "one of two"]] and blocks[2] is text
+    plain = row(320, ("Name", 100), ("Date", 450))
+    assert side_captions([plain], [left, right], None, 20.0) == [plain] and side_captions([pair], [], None, 20.0) == [pair]
+    label = side_captions([row(320, ("Figure 1.", 100), ("The left one", 210), ("Figure 2.", 450), ("The right one", 560))], [left, right], None, 20.0)
+    assert [[x.text for x in b.lines] for b in label] == [["Figure 1.", "The left one"], ["Figure 2.", "The right one"]]
+    page_ = [left, right, *blocks]
+    assert next_picture(blocks[0], page_, 120.0) is left and next_picture(blocks[1], page_, 120.0) is right
+    assert next_picture(blocks[1], page_, 10.0) is None and next_picture(text, page_, 400.0) is None  # too far; captions stand between
+
+
+def test_a_list_of_figures_keeps_its_rows():
+    entries = [("Figure 1", "The first picture", "12"), ("Figure 2", "Another picture", "15"), ("Table 1", "What they show", "18")]
+    lines = [line(t, x, 300 + 110 * r, x + 11 * len(t), row=r) for r, entry in enumerate(entries) for t, x in zip(entry, (100, 300, 760))]
+    assert [(b.kind, b.text) for b in layout(page(), lines, {})] == [("row", " ".join(entry)) for entry in entries]
+
+
+def test_a_sentence_about_a_figure_is_no_caption():
+    image = page()
+    image[300:600, 200:600] = 90
+    lines = [line("Figure 2 shows the two parts of the pump as they are delivered.", 100, 262, 760, row=0), line("Figure 2. The pump", 200, 620, 450, row=1)]
+    out = to_html([(image, lines)])
+    assert "<figcaption>Figure 2. The pump</figcaption>" in out and "<p>Figure 2 shows the two parts" in out

@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from samocr.lexicon import Lexicon, ctc_scores, word_steps
+from samocr.lexicon import Lexicon, ctc_scores, load_lexicon, word_steps
 
 
 def make_lexicon(path, words):
@@ -101,3 +101,16 @@ def test_the_language_is_told_from_the_common_words(tmp_path):
 def test_a_plain_word_list_knows_one_language(tmp_path):
     make_lexicon(tmp_path / "w.npz", [("house", 5000), ("und", 300)])
     assert Lexicon(tmp_path / "w.npz").language(["und der und der und der und der und der und der und der"]) == "en"
+
+
+def test_the_letters_of_each_word_are_kept_and_folded(tmp_path):
+    make_lexicon(tmp_path / "w.npz", [("Haus", 9), ("İzmi", 4), ("maße", 3), ("zu", 80)])
+    words, codes, folded, hist, _ = Lexicon(tmp_path / "w.npz").by_length[4]
+    assert words == ["Haus", "İzmi", "maße"] and codes.tolist() == [[ord(c) for c in w] for w in words]
+    assert folded.tolist() == [[ord(c) for c in w] for w in ("haus", "İzmi", "maße")]  # a small letter only where it is a single one
+    assert all(hist[k].tolist() == [sum(v % 32 == n for v in folded[k]) for n in range(32)] for k in range(3))
+
+
+def test_the_recognizers_of_a_process_share_the_word_lists(tmp_path):
+    make_lexicon(tmp_path / "w.npz", [("house", 500)])
+    assert load_lexicon(tmp_path / "w.npz") is load_lexicon(str(tmp_path / "w.npz"))

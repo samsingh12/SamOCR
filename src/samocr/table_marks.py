@@ -226,7 +226,7 @@ def dashes(gray: np.ndarray, lines: list[Line], slope: float = 0.0) -> list[Line
             continue
         found.append((y + y0, a + x0, b + x0))
     flat = lambda y, x: y - slope * x
-    places, lost = [], 0
+    places, lost, last = [], 0, max(flat((w.box[1] + w.box[3]) / 2, (w.box[0] + w.box[2]) / 2) for w in text)
     for y, a, b in found:
         at, short = flat(y, (a + b) / 2), b - a < DOT * body
         level = [w for w in text if LEVEL[0] <= (at - flat(w.box[1], (w.box[0] + w.box[2]) / 2)) / max(1.0, w.box[3] - w.box[1]) <= LEVEL[1]]
@@ -234,7 +234,7 @@ def dashes(gray: np.ndarray, lines: list[Line], slope: float = 0.0) -> list[Line
         over = [w for w in text if w.box[0] < b and w.box[2] > a]
         gap = (0.5 if short else 0.3) * body
         rows = [abs(y - (w.box[1] + w.box[3]) / 2) for w in over] + [abs(y - other) for other, c, d in found if other != y and c < b and d > a]
-        if (not level and row < 3 or any(w.box[0] - gap < b and w.box[2] + gap > a for w in level)
+        if (not level and (row < 3 or at > last) or any(w.box[0] - gap < b and w.box[2] + gap > a for w in level)
                 or not over or any(-0.3 * body < y - w.box[3] < UNDER * body for w in over) or short and min(rows) > BESIDE * body):
             lost += short
             continue

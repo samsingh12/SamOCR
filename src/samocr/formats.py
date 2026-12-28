@@ -10,12 +10,13 @@ import zipfile
 import zlib
 from dataclasses import replace
 from pathlib import Path
+from typing import Callable, Iterator
 from xml.sax.saxutils import escape, quoteattr
 
 import numpy as np
 from PIL import Image
 
-from samocr.html import BULLET_SIGNS, Block, Page, arrange, grouped, header_rows, page_html, page_words, read_pages
+from samocr.html import BULLET_SIGNS, Block, Page, arrange, asked_pages, grouped, header_rows, page_html, page_words, read_pages
 from samocr.page_breaks import mended
 from samocr.pipeline import OCR
 
@@ -38,6 +39,12 @@ def x(text: str) -> str:
 
 def pieces_text(b: Block) -> str:
     return "\t".join(line.text for line in b.lines) if b.kind in ("row", "head", "foot") and len(b.lines) > 1 else b.text
+
+
+def picture_text(b: Block) -> list[tuple[str, str]]:
+    """A picture's caption and the words read inside it, in the order they stand on the page."""
+    parts = [("caption", b.caption), ("picture", "\n".join(line.text for line in b.lines) or b.text)]
+    return [(kind, t) for kind, t in (parts if b.above else parts[::-1]) if t]
 
 
 def number(text: str) -> tuple[int | float, str] | None:
@@ -141,7 +148,7 @@ def text(pages: list[Page], title: str) -> str:
             elif item.kind == "table":
                 parts.append("\n".join(([item.caption] if item.caption else []) + ["\t".join(row) for row in item.cells]))
             elif item.kind == "figure":
-                parts.append(item.caption)
+                parts.append("\n".join(t for _, t in picture_text(item)))
             else:
                 parts.append(pieces_text(item))
         out.append("\n\n".join(s for s in parts if s))
@@ -368,8 +375,7 @@ def xlsx(pages: list[Page], title: str, lang: str = "en") -> bytes:
                 sheets.append((name, sheet([list(r) for r in b.cells], header_rows(b), shown, spans=b.spans)))
                 notes.append([str(p.number), "table", f"{b.caption} (sheet {name})".strip()])
             elif b.kind == "figure":
-                if b.caption:
-                    notes.append([str(p.number), "caption", b.caption])
+                notes += [[str(p.number), kind, t.replace("\n", " ")] for kind, t in picture_text(b)]
             elif b.text:
                 notes.append([str(p.number), PARTS.get(b.kind, b.kind), pieces_text(b).replace("\t", "  ")])
     sheets.append(("Text", sheet(notes, 1, shown, wrap=2)))
@@ -584,14 +590,46 @@ WRITERS = {"pdf": pdf, "docx": docx, "xlsx": xlsx}
 def convert(ocr: OCR, path: str | Path, to: tuple[str, ...] | list[str] = ("html",), dpi: float | None = None,
             pages: list[int] | None = None, cores: int | None = None, lang: str | None = None, roles=None) -> dict[str, str | bytes]:
     """Read an image file or PDF once and write it in each format of `to` (see FORMATS)."""
+    return written(ocr, read_pages(ocr, path, dpi, pages, cores, roles, keep=kept(to)), to, Path(path).stem, lang)
+
+
+def convert_files(ocr: OCR, paths: list[str | Path], to: tuple[str, ...] | list[str] = ("html",), dpi: float | None = None,
+                  pages: list[int] | None = None, cores: int | None = None, lang: str | None = None) -> Iterator[dict[str, str | bytes]]:
+    """What `convert` gives for each of several files, one after the other; with `cores`, that many pages of all the files are read and
+    laid out at the same time."""
+    from samocr.at_once import documents_at_once
+
+    keep, numbers, failed = kept(to), [], None
+    for path in paths if cores and cores > 1 else []:
+        try:
+            numbers.append(asked_pages(Path(path), pages))
+        except Exception as error:  # the files before it are written first
+            failed = error
+            break
+    if sum(map(len, numbers)) < 2:
+        for path in paths:
+            yield convert(ocr, path, to, dpi, pages, cores, lang)
+        return
+    for path, read in zip(paths, documents_at_once(ocr, paths[:len(numbers)], dpi, numbers, cores, True, keep)):
+        yield written(ocr, read, to, Path(path).stem, lang)
+    if failed:
+        raise failed
+
+
+def kept(to: tuple[str, ...] | list[str]) -> Callable[[Image.Image], object] | None:
+    """What a page must keep of its picture for the formats of `to`."""
     unknown = [f for f in to if f not in FORMATS]
     if unknown:
         raise ValueError(f"unknown format: {', '.join(unknown)} (choose from {', '.join(FORMATS)})")
-    read = read_pages(ocr, path, dpi, pages, cores, roles, keep=pdf_picture if "pdf" in to else None)
-    title = arrange([(p.number, p.blocks) for p in read], Path(path).stem)
+    return pdf_picture if "pdf" in to else None
+
+
+def written(ocr: OCR, read: list[Page], to: tuple[str, ...] | list[str], name: str, lang: str | None = None) -> dict[str, str | bytes]:
+    """The pages of a document in each format of `to`; a document without a title of its own is called `name`."""
+    title = arrange([(p.number, p.blocks) for p in read], name)
     language, words = page_words(ocr, [line for p in read for line in p.lines])
     lang = lang or language
-    whole, on = mended([p.blocks for p in read], words)
+    whole, on = mended([p.blocks for p in read], words, [p.over for p in read])
     flowing = [replace(p, blocks=blocks, runs_on=k in on) for k, (p, blocks) in enumerate(zip(read, whole))]
     out: dict[str, str | bytes] = {}
     for kind in to:

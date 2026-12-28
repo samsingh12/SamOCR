@@ -23,6 +23,16 @@ def fnv_hash(s: str) -> int:
     return h
 
 
+def load_counts(path: str | Path) -> CharNgram:
+    """The letter counts of a file: the same object for all recognizers of a process."""
+    return _loaded(str(path), Path(path).stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=2)
+def _loaded(path: str, _changed: int) -> CharNgram:
+    return CharNgram(path)
+
+
 class CharNgram:
     def __init__(self, path: str | Path):
         data = np.load(path)

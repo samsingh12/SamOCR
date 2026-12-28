@@ -357,3 +357,12 @@ def test_letters_from_a_second_reading_of_a_short_crop_are_not_kept():
     nothing = ("", 0.0, P.Glyphs("", np.zeros(0), np.zeros(0), np.zeros(24, bool)))
     read = P.OCR.lone_again(type("Page", (), {"recognizer": LoneReader("eth")})(), [crop], [nothing])
     assert read[0][0] == ""
+
+
+def test_a_short_crop_with_only_specks_is_not_read_again():
+    crop = np.full((30, 24), 250, np.uint8)
+    crop[14, 11] = 148
+    nothing = ("", 0.0, P.Glyphs("", np.zeros(0), np.zeros(0), np.zeros(24, bool)))
+    reader = LoneReader("1")
+    read = P.OCR.lone_again(type("Page", (), {"recognizer": reader})(), [crop], [nothing])
+    assert reader.seen == [] and read[0][0] == ""

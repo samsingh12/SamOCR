@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import math
 import multiprocessing
+import os
 import re
+import threading
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -11,10 +15,12 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 from samocr import boxes as tick_boxes
+from samocr import way_up
 from samocr.detector import Box, LineDetector, boxes_from_maps, score_maps, text_height, tilt_from_maps
 from samocr.gutters import parted
 from samocr.models import cache_dir, fetch, manifest, model_dir
 from samocr.order import reading_order
+from samocr.ready import ready
 from samocr.recognizer import Recognizer
 from samocr.words import Glyphs, letter_map
 from samocr.words import spans as word_spans
@@ -68,6 +74,7 @@ LONE_AGAIN = True
 LONE_WIDE = 2.0
 LONE_MARGIN = 0.5
 LONE_DARK = 1
+LONE_INK = 200  # a crop whose darkest 1% is paler than this holds specks, not a digit: not read again
 LONE_PAPER = 70
 LONE_TEXT = re.compile(r"\d{1,2}")
 LONE_SURE = 0.5
@@ -411,16 +418,17 @@ class OCR:
     """Line detection and recognition for page images and PDFs."""
 
     def __init__(self, models: str | Path | None = None, device: str = "cpu", tick_boxes: bool = True, keep_unsure: bool = False,
-                 edge_check: bool = True, quality: str = "standard", turned: str = ""):
+                 edge_check: bool = True, quality: str = "standard", turned: str = "", turn_pages: bool = True):
         if quality not in QUALITIES:
             raise ValueError(f"quality must be one of: {', '.join(QUALITIES)}")
         if turned not in TURN_SETS:
             raise ValueError(f"turned must be one of: {', '.join(k for k in TURN_SETS if k)}")
         self.options = {"models": models, "device": device, "tick_boxes": tick_boxes, "keep_unsure": keep_unsure, "edge_check": edge_check,
-                        "quality": quality, "turned": turned}
+                        "quality": quality, "turned": turned, "turn_pages": turn_pages}
+        self.turn_pages = turn_pages
         self.turns = TURN_SETS[turned]
         root = Path(models) if models else model_dir()
-        self.detector = LineDetector.from_file(root / "detector.pt", device)
+        self.detector = ready(LineDetector.from_file(root / "detector.pt", device))
         self.tick_boxes = tick_boxes
         self.keep_unsure = keep_unsure
         name = RECOGNIZERS[quality]
@@ -489,7 +497,8 @@ class OCR:
 
     def lone_again(self, crops: list[np.ndarray], read: list[tuple]) -> list[tuple]:
         """Short crops read as nothing, read again whitened: a lone 0 or 1 on grey paper."""
-        again = [i for i, (crop, r) in enumerate(zip(crops, read)) if not r[0].strip() and crop.shape[1] <= LONE_WIDE * crop.shape[0]]
+        again = [i for i, (crop, r) in enumerate(zip(crops, read)) if not r[0].strip() and crop.shape[1] <= LONE_WIDE * crop.shape[0]
+                 and np.percentile(crop, LONE_DARK) <= LONE_INK]
         if not again:
             return read
         read = list(read)
@@ -520,8 +529,50 @@ class OCR:
         return drop, trim
 
     def read(self, image: np.ndarray | Image.Image, dpi: float | None = None) -> list[Line]:
-        """Read one page image; `dpi` is the resolution it was scanned or rendered at, if known."""
-        original = page = to_gray(image)
+        """Read one page image; `dpi` is the resolution it was scanned or rendered at, if known.
+
+        A page that lies on its side or upside down is read the right way up; the places of its lines and words are those on the page as it
+        lies, and each polygon starts at the text's own upper left corner."""
+        page = to_gray(image)
+        lines, seen = self.read_as_it_lies(page, dpi)
+        quarters = self.quarters(page, *seen, dpi) if self.turn_pages else 0
+        if quarters:
+            turned = np.ascontiguousarray(np.rot90(page, quarters))
+            again = self.read_as_it_lies(turned, dpi)[0]
+            if way_up.sure_letters([(line.text, line.confidence) for line in again]) > way_up.sure_letters([(line.text, line.confidence) for line in lines]):
+                return [way_up.laid_line(line, quarters, page.shape) for line in again]
+        return lines
+
+    def quarters(self, page: np.ndarray, crops: list[np.ndarray], read: list[tuple], dpi: float | None = None) -> int:
+        """The quarter turns to the left that bring the page upright: 0 for nearly every page, which its own reading shows. For a page
+        read badly, or with hardly a line on it, the longest lines are read the other ways up too."""
+        long = way_up.longest([(0, 0, crop.shape[1], crop.shape[0]) for crop in crops])
+        head, side = way_up.ways(read)
+        others = {2: [crops[i] for i in long]} if head else {}
+        if side:
+            turned = np.ascontiguousarray(np.rot90(page))
+            found = self.find(turned, (dpi or max(page.shape) / PAGE_LENGTH) / 72)
+            cut = [crop_line(turned, *found[i]) for i in way_up.longest([box for box, _ in found])]
+            others[1] = others[3] = [crop for crop in cut if crop is not None]
+        best, least = 0, max(way_up.LETTERS, way_up.TIMES * way_up.sure_letters([read[i] for i in long]))
+        for quarters, lines in others.items():
+            over = lines if quarters == 1 else [np.ascontiguousarray(crop[::-1, ::-1]) for crop in lines]
+            sure = way_up.reads(self.recognizer.read(over)) if over else 0
+            if sure >= least:
+                best, least = quarters, sure
+        return best
+
+    def find(self, page: np.ndarray, scale: float) -> list[tuple[Box, float]]:
+        """The boxes and slopes of the lines on a page, seen at the size its text needs."""
+        scores, heights, factor = score_maps(self.detector, page, scale)
+        height = text_height(scores, heights)
+        if height and not HEIGHT_RANGE[0] <= height <= HEIGHT_RANGE[1]:
+            scores, heights, factor = score_maps(self.detector, page, scale * height / (TEXT_HEIGHT if height < HEIGHT_RANGE[0] else LARGE_TEXT_HEIGHT))
+        return boxes_from_maps(scores, heights, factor, page)
+
+    def read_as_it_lies(self, page: np.ndarray, dpi: float | None = None) -> tuple[list[Line], tuple[list[np.ndarray], list[tuple]]]:
+        """The lines of a grey page read as it lies, and what was read: the line pictures and their readings."""
+        original = page
         scale = (dpi or max(page.shape) / PAGE_LENGTH) / 72
         scores, heights, factor = score_maps(self.detector, page, scale)
         height, first = text_height(scores, heights), None
@@ -550,8 +601,9 @@ class OCR:
                 boxes.append(box)
                 slopes.append(slope)
         if not crops and not self.turns:
-            return []
+            return [], ([], [])
         read = self.recognizer.read(crops) if crops else []
+        seen = crops, read
         if LONE_AGAIN and crops:
             read = self.lone_again(crops, read)
         drop, trim = self.decoration(crops, boxes, read, page.shape[0]) if crops else (set(), {})
@@ -561,13 +613,13 @@ class OCR:
             keep = [i for i in range(len(crops)) if i not in drop]
             crops, boxes, slopes, read, texts = ([part[i] for i in keep] for part in (crops, boxes, slopes, read, texts))
             if not crops and not self.turns:
-                return []
+                return [], seen
         extra: list[tuple] = []
         replaced: set[int] = set()
         if self.turns:
             extra, replaced = self.turned_lines(page, scale, [corners(b, sl) for b, sl in zip(boxes, slopes)], texts)
             if not crops and not extra:
-                return []
+                return [], seen
         squares: dict[int, list[dict]] = {}
         if self.tick_boxes and crops:
             texts = [text.translate(tick_boxes.OWNED) for text in texts]
@@ -598,7 +650,7 @@ class OCR:
                 words = [Word(w, polygon_box(p, original.shape), c, p) for w, p, c in found]
                 lines.append(Line(texts[i], box, read[i][1], r, polygon, words))
         lines = dollar_signs(read_once(lines))
-        return lines if self.keep_unsure else [line for line in lines if not unsure(line, original.shape[0])]
+        return lines if self.keep_unsure else [line for line in lines if not unsure(line, original.shape[0])], seen
 
     def read_files(self, paths: list[str | Path], dpi: float | None = None, pages: list[int] | None = None,
                    cores: int | None = None) -> list[list[list[Line]]]:
@@ -608,19 +660,12 @@ class OCR:
         numbers = [page_numbers(Path(path), pages) for path in paths]
         jobs = [(str(path), n, dpi) for path, ns in zip(paths, numbers) for n in ns]
         processes = max(1, min(cores, len(jobs)))
-        threads = max(1, cores // processes)
         if processes == 1:
-            import torch
-
-            before = torch.get_num_threads()
-            torch.set_num_threads(threads)
-            try:
+            with threads(cores):
                 done = [self.read_file(path, dpi, [n])[0] for path, n, dpi in jobs]
-            finally:
-                torch.set_num_threads(before)
         else:
             spawn = multiprocessing.get_context("spawn")
-            with ProcessPoolExecutor(processes, mp_context=spawn, initializer=start_worker, initargs=(self.options, threads)) as pool:
+            with ProcessPoolExecutor(processes, mp_context=spawn, initializer=start_worker, initargs=(self.options, max(1, cores // processes))) as pool:
                 done = list(pool.map(read_job, jobs))
         out, k = [], 0
         for ns in numbers:
@@ -673,11 +718,37 @@ def page_numbers(path: Path, pages: list[int] | None = None) -> list[int]:
 WORKER: OCR | None = None
 
 
-def start_worker(options: dict, threads: int) -> None:
-    global WORKER
+@contextmanager
+def threads(count: int | None) -> Iterator[None]:
+    """Computes with `count` threads meanwhile; None leaves their number as it is."""
     import torch
 
+    before = torch.get_num_threads()
+    if count:
+        torch.set_num_threads(count)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(before)
+
+
+def with_parent(threads: int) -> None:
+    """Makes a process of a pool compute with `threads` threads, and end when the program that started it is gone, even one that was
+    killed: its processes would wait for work forever and hold their memory."""
+    import torch
+
+    def end() -> None:
+        parent.join()
+        os._exit(1)
+
     torch.set_num_threads(threads)
+    if parent := multiprocessing.parent_process():
+        threading.Thread(target=end, daemon=True).start()
+
+
+def start_worker(options: dict, threads: int) -> None:
+    global WORKER
+    with_parent(threads)
     WORKER = OCR(**options)
 
 

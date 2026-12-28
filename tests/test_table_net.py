@@ -4,7 +4,7 @@ import torch
 
 from samocr import table_net
 from samocr.pipeline import Line, Word
-from samocr.table_net import (FEATURES, PITCH_FEATURES, ROOM_FEATURES, TEXT_FEATURES, TableNet, decode, grid_look, inputs, own_lines, part_rows, pieces,
+from samocr.table_net import (FEATURES, PITCH_FEATURES, ROOM_FEATURES, TEXT_FEATURES, TableNet, decode, grid_look, inputs, next_amount, own_lines, part_columns, part_rows, pieces,
                               pitch_features, room_features, straightened, structure, table_lines, tables_among, visual_lines)
 
 
@@ -63,6 +63,21 @@ def test_structure_runs_with_any_network():
     for net in (TableNet(), TableNet(text=16, near=1, pitch=1, room=1)):
         made = structure([net.eval()], lines, [], [], 20.0, keep_all=True)
         assert made is None or all(len(row) == len(made[0][0]) for row in made[0])
+
+
+def test_pairs_taken_a_few_rows_at_a_time_give_the_same_numbers(monkeypatch):
+    torch.manual_seed(0)
+    net, n = TableNet(d=16, layers=1, heads=2).eval(), 37
+    boxes = torch.rand(1, n, 4) * 300
+    boxes[..., 2:] += boxes[..., :2]
+    given = (torch.randn(1, n, FEATURES), boxes, torch.arange(n)[None] // 4, torch.tensor([20.0]), torch.zeros(1, n, n), torch.zeros(1, n, n), torch.ones(1, n, dtype=torch.bool))
+    seen = []
+    for most in (10 ** 9, 200, 1):
+        monkeypatch.setattr(table_net, "PAIRS_AT_ONCE", most)
+        with torch.no_grad():
+            seen.append(net(*given))
+    assert seen[0][0].shape == (1, n, n, 3)
+    assert all(torch.allclose(a, b, atol=1e-5) for other in seen[1:] for a, b in zip(seen[0], other))
 
 
 def test_even_lines_look_like_rows():
@@ -165,3 +180,36 @@ def test_two_cells_in_one_place_make_two_rows_and_the_label_between_them_fills_b
 def test_a_cell_over_several_rows_ends_where_the_one_below_it_begins():
     spots = np.array([[0, 2, 4, 3], [0, 7, 4, 8], [9, 2, 11, 3], [9, 7, 11, 8], [9, 12, 11, 13]], float)
     assert part_rows([(0, 3, 0, 1), (1, 2, 0, 1), (0, 1, 1, 2), (1, 2, 1, 2), (2, 3, 1, 2)], spots)[:2] == [(0, 1, 0, 1), (1, 2, 0, 1)]
+
+
+def test_two_cells_beside_each_other_in_one_place_make_two_columns():
+    spots = np.array([[0, 0, 50, 10], [100, 0, 130, 10], [140, 0, 170, 10], [100, 20, 130, 30], [140, 20, 170, 30]], float)
+    assert part_columns([(0, 1, 0, 1), (0, 1, 1, 3), (0, 1, 2, 3), (1, 2, 1, 2), (1, 2, 2, 3)], spots)[1:3] == [(0, 1, 1, 2), (0, 1, 2, 3)]
+    assert part_columns([(0, 1, 0, 1), (0, 1, 1, 3), (0, 1, 1, 3), (1, 2, 1, 2), (1, 2, 2, 3)], spots)[1:3] == [(0, 1, 1, 2), (0, 1, 2, 3)]
+
+
+def test_a_cell_without_a_place_of_its_own_joins_the_one_that_has_it(monkeypatch):
+    lines = grid_lines(3, 2)
+    monkeypatch.setattr(table_net, "chances", lambda *a, **k: None, raising=False)
+    cells = [[i] for i in range(6)]
+    place = [(0, 1, 0, 1), (0, 1, 1, 2), (1, 2, 0, 1), (1, 2, 0, 1), (2, 3, 0, 1), (2, 3, 1, 2)]
+    monkeypatch.setattr(table_net, "decode", lambda *a, **k: (cells, place, [False] * 6))
+    torch.manual_seed(0)
+    made = structure([TableNet().eval()], lines, [], [], 20.0, keep_all=True)
+    assert [row for row in made[0]] == [["r0c0", "r0c1"], ["r1c0 r1c1", ""], ["r2c0", "r2c1"]]
+
+
+def test_a_new_amount_begins_at_its_currency_sign():
+    put = lambda y, *cells: [(Word(text, (x, y, x + 9.0 * len(text), y + 20.0), 0.9), 0) for text, x in cells]
+    total = put(60.0, ("100.0%", 0.0), ("$24,775,002", 60.0), ("$", 164.0), ("46", 178.0))
+    rows = [put(0.0, ("16.9%", 9.0), ("4,192,304", 78.0), ("9", 187.0)), put(30.0, ("7.1%", 18.0), ("1,734,250", 78.0), ("37", 178.0)), total]
+    a, b, c, d = (w for w, _ in total)
+    assert next_amount(a, b, total[2:3], rows, 20.0) and next_amount(b, c, total[3:4], rows, 20.0)
+    assert not next_amount(c, d, [], rows, 20.0) and not next_amount(a, b, total[2:3], rows[1:], 20.0)
+    assert not next_amount(Word("total", a.box, 0.9), b, total[2:3], rows, 20.0)
+    far = put(60.0, ("3,414", 0.0), ("$", 50.0), ("3,115", 100.0))  # its figure stands in the next column
+    assert not next_amount(far[0][0], far[1][0], far[2:3], [put(30.0 * n, ("227", 9.0), ("143", 109.0)) for n in range(3)], 20.0)
+    again = [put(30.0 * n, ("$", 0.0), ("3,624", 14.0), ("$", 65.0), ("3,297", 79.0)) for n in range(4)]  # whole rows printed into one cell
+    assert not next_amount(again[1][1][0], again[1][2][0], again[1][3:4], again, 20.0)
+    lines = [Line(" ".join(w.text for w, _ in row), (0.0, row[0][0].box[1], 200.0, row[0][0].box[3]), 0.9, words=[w for w, _ in row]) for row in rows]
+    assert [[w.text for w in p] for p in pieces(lines, [], 20.0)[0]][-3:] == [["100.0%"], ["$24,775,002"], ["$", "46"]]

@@ -8,8 +8,9 @@ from PIL import Image
 from torch import nn
 from torch.nn import functional as F
 
-from samocr.charlm import CharNgram, align, beam_search
-from samocr.lexicon import Lexicon
+from samocr.charlm import align, beam_search, load_counts
+from samocr.lexicon import load_lexicon
+from samocr.ready import ready
 from samocr.words import Glyphs, ink_columns
 
 HEIGHT = 40
@@ -156,11 +157,11 @@ class Recognizer:
         self.alphabet: str = checkpoint["alphabet"]
         self.model = LineRecognizer(**checkpoint["config"])
         self.model.load_state_dict({k: v.float() if v.is_floating_point() else v for k, v in checkpoint["state_dict"].items()})
-        self.model.to(device).eval()
+        self.model = ready(self.model.to(device))
         self.device = device
         self.batch_size = batch_size
-        self.lm = CharNgram(char_counts) if char_counts and Path(char_counts).exists() else None
-        self.lexicon = Lexicon(lexicon) if lexicon and Path(lexicon).exists() else None
+        self.lm = load_counts(char_counts) if char_counts and Path(char_counts).exists() else None
+        self.lexicon = load_lexicon(lexicon) if lexicon and Path(lexicon).exists() else None
         self.second = Recognizer(second, device=device, batch_size=batch_size) if second else None
 
     def _with_lm(self, logp: torch.Tensor, plain: tuple[str, float, np.ndarray], alphabet: str) -> tuple[str, float, np.ndarray]:

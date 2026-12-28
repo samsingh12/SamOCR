@@ -52,6 +52,8 @@ def test_dots_that_lead_to_a_number_are_left_out():
     row = Line("Rent ........ 120", (0.0, 0.0, 300.0, 20.0), 0.9, words=[word("Rent", 0, 0, 50), word("........", 60, 0, 240), word("120", 260, 0, 300)])
     kept = layout.without_leaders(row)
     assert kept.text == "Rent 120" and [w.text for w in kept.words] == ["Rent", "120"]
+    lone = Line("Land . 27", (0.0, 0.0, 300.0, 20.0), 0.9, words=[word("Land", 0, 0, 50), word(".", 200, 0, 206), word("27", 260, 0, 300)])
+    assert layout.without_leaders(lone).text == "Land 27"
     alone = Line("......", (0.0, 0.0, 100.0, 20.0), 0.9, words=[word("......", 0, 0, 100)])
     assert layout.without_leaders(alone) is None
 
@@ -94,6 +96,14 @@ def test_lone_dashes_in_a_table_are_found():
     found = dashes(gray, lines)
     assert [(round(d.box[0] / 10), round(d.box[1] / 40)) for d in sorted(found, key=lambda d: d.box[1])] == [(44, 4), (56, 6)]
     assert len(with_dashes(gray, lines)) == len(lines) + 2
+
+
+def test_the_double_rule_under_a_total_is_no_row_of_dashes():
+    gray, lines = page_of_numbers()
+    for x in (300, 420, 540):
+        gray[281:283, x + 2:x + 30] = gray[287:289, x + 2:x + 30] = 20
+    lines[-4:] = [line(row.text, *row.box[:3], h=26, row=5) for row in lines[-4:]]
+    assert len(dashes(gray, lines)) == 2
 
 
 def test_a_drawn_line_under_numbers_is_no_dash():
@@ -262,3 +272,91 @@ def test_units_row_leaves_percent_columns_with_their_own_heading():
     spans = {(0, 0): (2, 1), (0, 3): (2, 1)}
     grid, spans = units_rows(grid, spans, 2)
     assert spans == {(0, 0): (2, 1), (0, 3): (2, 1), (1, 1): (1, 2)}
+
+
+def test_row_lines_mixes_the_line_head_into_rows():
+    import numpy as np
+    from samocr.table_net import row_lines
+    row = np.full((3, 3), 0.2)
+    line_of = np.array([0, 1, 2])
+    out = row_lines(row, np.array([0.9, 0.1, 0.5]), line_of)
+    assert abs(out[0, 1] - (0.5 * 0.2 + 0.5 * 0.9)) < 1e-9
+    assert abs(out[0, 2] - (0.5 * 0.2 + 0.5 * 0.09)) < 1e-9
+    assert out[1, 1] == 0.2
+
+
+def test_table_net_line_head_gives_one_logit_per_line_and_next():
+    import torch
+    from samocr.table_net import TableNet, FEATURES
+    net = TableNet(d=32, layers=1, heads=2, lines=1).eval()
+    n = 5
+    boxes = torch.rand(1, n, 4) * 100
+    line = torch.tensor([[0, 0, 1, 2, 2]])
+    net(torch.rand(1, n, FEATURES), boxes, line, torch.tensor([10.0]), torch.zeros(1, n, n), torch.zeros(1, n, n), torch.ones(1, n, dtype=torch.bool))
+    assert net.line_logits.shape == (1, 3)
+    assert TableNet(**net.config).lines == 1
+
+
+def test_thin_label_column_goes_back_to_the_labels():
+    from samocr.table_heads import thin_label_column
+    grid = [["", "", "2009", "2008"],
+            ["Intrinsic value", "", "$ 16.4", "$ 21.4"],
+            ["Stock compensation", "Awards (in millions)", "$ 11.8", "$ 11.3"],
+            ["Issued options", "", "710", "671"],
+            ["Weighted average", "...", "$14.83", "$16.55"],
+            ["Fair value", "", "$ 10.5", "$ 11.1"], ["Vested", "", "12", "13"], ["Forfeited", "", "3", "4"]]
+    out, spans = thin_label_column(grid, {}, 1)
+    assert [row[0] for row in out[1:3]] == ["Intrinsic value", "Stock compensation Awards (in millions)"]
+    assert out[4] == ["Weighted average", "$14.83", "$16.55"]
+    assert len(out[0]) == 3 and spans == {}
+
+
+def test_thin_label_column_keeps_a_real_column():
+    from samocr.table_heads import thin_label_column
+    grid = [["", "Rate", "2009"], ["A", "5%", "10"], ["B", "6%", "12"], ["C", "", "14"]]
+    assert thin_label_column(grid, {}, 1)[0] == grid
+
+
+def test_thin_label_column_narrows_spans_over_it():
+    from samocr.table_heads import thin_label_column
+    grid = [["", "", "2009"], ["Total", "", ""], ["A", "", "1"], ["B", "", "2"], ["C", "", "3"], ["D", "", "4"]]
+    out, spans = thin_label_column(grid, {(1, 0): (1, 3)}, 1)
+    assert out[2] == ["A", "1"] and spans == {(1, 0): (1, 2)}
+
+
+def test_after_a_row_of_totals_a_small_extra_gap_is_enough_to_cut(monkeypatch):
+    head, body = ["Year", "Units", "Cost"], [["1", "10", "5"], ["2", "11", "6"], ["3", "12", "7"]]
+    closed = [*body, ["Total", "33", "18"]]
+    rows = table([head, *closed], [100, 300, 420]) + table([head, *closed], [100, 300, 420], y=255)
+    assert [len(part) for part in layout.split_repeats(rows)] == [5, 5]
+    monkeypatch.setattr(layout, "TOTAL_GAP", 2.0)
+    assert [len(part) for part in layout.split_repeats(rows)] == [10]
+
+
+def test_nothing_here_marks_of_tables_are_known():
+    for text in ("—", "—%", "— %", "$ —", "#%", "(—)", "-"):
+        assert layout.NIL.match(text), text
+    for text in ("Total", "12", "$", "%", "- 5"):
+        assert not layout.NIL.match(text), text
+
+
+def test_spaced_thousands_keep_their_fives():
+    """A statement that writes 5 934.82 for five thousand keeps it, and a 5 inside a number is never a dollar sign."""
+    assert layout.with_dollars([["Rent", "5 934.82", "37 111.43"], ["Fees", "", "110 189.39"]]) == [["Rent", "5 934.82", "37 111.43"], ["Fees", "", "110 189.39"]]
+    assert layout.with_dollars([["Fuel", "75 368.06"]]) == [["Fuel", "75 368.06"]]
+    assert layout.with_dollars([["Fuel", "5 368.06"]]) == [["Fuel", "$ 368.06"]]
+
+
+def test_text_on_streaky_paper_is_no_picture():
+    """Lines of text on grey paper with streaks down the whole page are text; a dark block on it is still a picture."""
+    rng = np.random.default_rng(0)
+    gray = (200 + 25 * np.sin(np.linspace(0, 20, 800)))[None].repeat(1000, 0) + rng.normal(0, 4, (1000, 800))
+    lines = []
+    for k in range(6):
+        y = 200 + 40 * k
+        gray[y + 4:y + 20, 120:400] = 40
+        lines.append(Line(text="Grocery Mart 1,250.00", box=(115, y, 405, y + 24), confidence=1.0, words=[]))
+    box = (100, 180, 700, 460)
+    assert layout.only_text(gray.astype(np.uint8), box, lines)
+    gray[300:420, 450:650] = 30
+    assert not layout.only_text(gray.astype(np.uint8), box, lines)

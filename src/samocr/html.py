@@ -21,12 +21,15 @@ from samocr.grid import Grid, cells as grid_cells, filled as grid_filled, grids,
 from samocr.line_net import REACH, load as load_lines, tell
 from samocr.models import cache_dir, fetch, manifest, model_dir
 from samocr.order import reading_order
-from samocr.page_breaks import joined, letterheads, mended
-from samocr.pipeline import OCR, PAGE_LENGTH, PDF_DPI, Line, corners, image_dpi, turn, turn_back
+from samocr.page_breaks import as_row, joined, letterheads, mended
+from samocr.pipeline import OCR, PAGE_LENGTH, PDF_DPI, Line, corners, image_dpi, page_numbers, threads, turn, turn_back
 from samocr.roles import NAMES, Roles, own_tables, share, shares
+from samocr.seams import Over, Side, look_over
 from samocr.table_marks import only_dots, regions, with_dashes
-from samocr.table_heads import head_count, join_heads, reach_down, units_rows
+from samocr.table_text import decimal_points, ink_dashes
+from samocr.table_heads import head_count, join_heads, reach_down, thin_label_column, units_rows
 from samocr.table_net import grid_look, load as load_tables, second_look, section_chances, structure, table_lines, tables_among
+from samocr.way_up import laid_line, lies
 
 BULLETED = re.compile(r"[•▪◦●○■►▸‣⁃∙]\s*\w")
 BULLET = re.compile(r"^(?:[•·▪◦●○■►▸‣⁃∙*–—-]|\(?\d{1,3}[.)]|\(?[a-zA-Z][.)]|\(?(?:i{1,3}|iv|vi{0,3}|ix|x)[.)])\s+\S")
@@ -34,6 +37,7 @@ ORDERED = re.compile(r"^\(?(?:\d{1,3}|[a-zA-Z]|i{1,3}|iv|vi{0,3}|ix|x)[.)]\s")
 NUMBERED = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2}){0,4}\.?|[A-Z]\.(?:\d{1,2}\.?)*|[IVX]{1,5}\.|"
                       r"(?i:chapter|section|part|appendix|annex|article|unit|lesson)\s+[\dA-Z]{1,4}[.:]?)\s+\S")
 CAPTION = re.compile(r"^(?i:figure|fig\.|table|chart|exhibit|diagram|map|photo|plate|graph)\s*(?:[A-Z]?\d{1,3}|[A-Z])(?:[.\-–]\d{1,3})*\s*[.:\-–—]?(?:\s|$)")
+SPEAKS = re.compile(r"^(?i:figure|fig\.|table|chart|exhibit|diagram|map|photo|plate|graph)\s*(?:[A-Z]?\d{1,3}|[A-Z])(?:[.\-–]\d{1,3})*\s+[a-z]")  # "Figure 3 shows": a sentence about a picture, no caption
 BULLET_SIGNS = {"•", "·", ".", "-", "*", "o", "▪", "◦", "●", "■", "–", "►", "▸", "○"}
 SECTION = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2}){0,4}|[A-Z](?:\.\d{1,2})+|[IVX]{1,5}\.)\s+[A-Z]")
 LEADER = re.compile(r"[.…·․‥_]{4,}|[.…·․‥_](?:\s?[.…·․‥_]){3,}")
@@ -41,10 +45,17 @@ NOTE = re.compile(r"(?:sources?|notes?|data sources?)\s*[:.]|[*†‡§¶]+\s*\w
 TERMS = re.compile(r"(?i:abbreviations?)\s*[:.]|https?:|(?i:doi)[:.]|[A-Z][\w/%-]{0,7}\s?=\s?[A-Za-z]|[A-Z][A-Za-z/-]{0,6}, [a-z][\w ,()-]+;")
 DASHES = {"-", "–", "—", "―", "--"}
 SIGNS = {"$", "€", "£", "¥", "%"}
+NIL = re.compile(r"^[($]*\s*[-–—―#]+\s*%?\)?$")  # a table's "nothing here": "—", "—%", "$ —", "#%"
+DASH_ROW = 1  # pieces a row needs before its "nothing here" pieces are kept
 NO_DOLLAR = re.compile(r"(?:([58])|[Ss§])[.,]? (?=\(?\d[\d,]*(?:\.\d+)?\)?%?$|[-–—]$)")
-SURELY_DOLLAR = re.compile(r"5[.,]? (?=\d{1,3}(?:,\d{3})+(?:\.\d+)?$|\d+\.\d+$)")
+SURELY_DOLLAR = re.compile(r"(?<![\w.,])5[.,]? (?=\d{1,3}(?:,\d{3})+(?:\.\d+)?$|\d+\.\d+$)")
+SPACED = re.compile(r"(?<![\d,.])(\d{1,3})(?: \d{3})+(?:[.,]\d+)?(?![\d,])")  # amounts with a space for the thousands mark
+SPACED_TABLES = 1  # (2026-12-27) a table whose amounts have spaces for thousands keeps its 5s and 8s: "5 934.82" is five thousand
 MOVE_DOLLARS = True
 UNITS_ROWS = True
+THIN_LABELS = True
+DECIMAL_POINTS = True
+INK_DASHES = True
 TRAILING_DOLLAR = re.compile(r"(.*\d.*?)\s+\$")
 AMOUNT_START = re.compile(r"[\d(.\-–—]")
 CLAUSE_NUMBER = re.compile(r"\d{1,2}(\.\d{1,2})+\.?|(\d{1,2}|[a-z]|[ivx]{1,4})[.)]|\((\d{1,2}|[a-z]|[ivx]{1,4})\)|[•▪●○◦–-]")
@@ -75,6 +86,12 @@ PICTURE_AREA = 0.012
 PICTURE_SIDE = 0.03
 PICTURE_INK = 0.15
 PICTURE_TEXT = 0.3
+BAND_LEAN, BAND_SHADE, BAND_RULE = 0.02, 8, 0.03  # tinted rows of a table: how far they may lean, how much their shades differ, upright rules between them
+PICTURE_CORE, PICTURE_CORE_CELLS, PICTURE_SEEN, PICTURE_LEAST = 0.95, 6, 0.8, 0.004  # the page finder's picture: how sure at its heart and to its edge, share of the page
+PAPER_DARKER = (45, 20)  # on grey paper ink is darker than the empty page by this much: a mark, a tinted ground
+STREAK_TEXT, STREAK_LINES, STREAK_RANGE, STREAK_SHARE = 1, 3, 12, 0.03  # (2026-12-27) text lines (this many) on paper with grey
+# streaks down it are no picture: streaks that differ by this much over the box, ground even but for this share once they are taken off
+PAGE_COLUMNS: list = [None, None]
 CHART_AREA = 0.03
 LABEL_REACH = 2.5
 TABLE_NET_MEMBER = 0.5
@@ -111,6 +128,9 @@ LEFT_PICTURE = 0.3
 COLUMN_COVER = 0.25
 COLUMN_COVER_ROWS = 5
 LEADER_SURE = 0.9
+ROW_UNDER, ROW_LEVEL = 2.0, 0.3  # text heights: how close under a table its last row stands, how well its pieces line up with the columns
+NOTE_SIGN = re.compile(r"\W*\w{0,3}\W*")
+LEADER_GAP = 2.0  # text heights: dots that stand this far from the word before them lead to a number
 EDGE_SHARE = 0.15
 TABLE_NO_PICTURE = 0.5
 CELL_WORDS = 6
@@ -121,11 +141,13 @@ ROLE_HEADING = 0.5
 ROLE_NOT_HEADING = 0.05
 ROLE_TABLE = 0.4
 ROLE_KEEP_TABLE = 0.2
-SPLIT_GAP = 0.8
+SPLIT_GAP = 0.6
 SPLIT_REPEATS = 2
+TOTAL_GAP = 0.2  # after a row of totals, a repeated header row cuts at a gap this much (text heights) above the usual one
 CLOSING_ROW = re.compile(r"(?i)\W*totals?\b")
 NOTE_SURE = 0.5
 CAPTION_SIDE = 3.0
+CAPTION_FAR = 6.0  # text heights between a caption and the picture over or under it, with nothing between them
 LED_NUMBER = re.compile(r"[.…·․‥_]{3,}(\w{1,5})")
 CONTENTS_TITLE = re.compile(r"(?i)\W*(?:table of )?contents\W*")
 ROMAN = re.compile(r"c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})")
@@ -466,8 +488,10 @@ def tables(rows: list[list[Line]], body: float) -> dict[int, tuple[int, list[lis
 def without_leaders(line: Line, gray: np.ndarray | None = None) -> Line | None:
     """The line without the dots that lead from a label to its number, also where they were read as words; None when it holds
     nothing else."""
+    dots = lambda w: set(w.text) <= set(".…·․‥_")
+    far = {id(b) for a, b in zip(line.words or [], (line.words or [])[1:]) if b.box[0] - a.box[2] > LEADER_GAP * tall(line)}
     words = [w for w in line.words or [] if not LEADER.fullmatch(w.text)
-             and not (set(w.text) <= set(".…·․‥_") and w.box[2] - w.box[0] > 3 * tall(line))
+             and not (dots(w) and (w.box[2] - w.box[0] > 3 * tall(line) or id(w) in far))
              and not (gray is not None and w.confidence < LEADER_SURE and w.text.strip() not in DASHES and only_dots(gray, w.box))]
     if words and (m := LED_NUMBER.fullmatch(words[-1].text)):
         words = [*words[:-1], replace(words[-1], text=m.group(1))]
@@ -521,8 +545,10 @@ def split_repeats(rows: list[list[Line]]) -> list[list[list[Line]]]:
     for k in range(3, len(rows) - 1):
         for h in range(3):
             start = k - h
-            closed = SPLIT_REPEATS < 2 or bool(CLOSING_ROW.match(rows[start - 1][0].text))
-            if start - cuts[-1] >= 3 and keys[k] == keys[h] and (len(keys[k]) > 1 or len(keys[k][0]) > 7) and gaps[start - 1] > max(2 * usual, usual + 0.6 * size) \
+            total = bool(CLOSING_ROW.match(rows[start - 1][0].text))
+            closed = SPLIT_REPEATS < 2 or total
+            wide = max(2 * usual, usual + 0.6 * size) if not total else usual + TOTAL_GAP * size
+            if start - cuts[-1] >= 3 and keys[k] == keys[h] and (len(keys[k]) > 1 or len(keys[k][0]) > 7) and gaps[start - 1] > wide \
                     and closed:
                 cuts.append(start)
                 break
@@ -918,6 +944,15 @@ def cells(run: list[list[Line]], cols: list[list[float]], body: float, spans: di
     return grid
 
 
+def last_row(row: Block, table: Block, body: float) -> bool:
+    """Whether pieces side by side right under a table are its last row: each lines up with a column, and the first is no footnote mark."""
+    sides = [side for side in table.columns if side is not None]
+    if not sides or not table.cells or len(table.columns) != len(table.cells[0]) or not -body < row.box[1] - table.box[3] <= ROW_UNDER * body:
+        return False
+    level = [min(min(abs(line.box[0] - a), abs(line.box[2] - b)) for a, b in sides) <= ROW_LEVEL * body for line in row.lines]
+    return all(level) and not NOTE_SIGN.fullmatch(row.lines[0].text.strip())
+
+
 def column_sides(boxes: dict, spans: dict, n: int) -> list[tuple[float, float] | None]:
     """From where to where the text of each column's own cells reaches; None for a column without any."""
     sides: list[tuple[float, float] | None] = [None] * n
@@ -1018,19 +1053,100 @@ def chart_labels(lines: list[Line], box: Box) -> list[Line] | None:
     return within
 
 
-def only_text(gray: np.ndarray, box: Box, lines: list[Line]) -> bool:
-    """Whether a box holds nothing but lines of text on an even ground, as a coloured text box does."""
-    if sum(len(line.text.split()) > 1 for line in lines) < 2:
-        return False
+def ground_of(gray: np.ndarray, box: Box, lines: list[Line]) -> np.ndarray:
+    """The inside of a box, not a number where text stands."""
     edge = max(4, int(0.04 * min(box[2] - box[0], box[3] - box[1])))
-    x0, y0, x1, y1 = (int(v) for v in (box[0] + edge, box[1] + edge, box[2] - edge, box[3] - edge))
-    ground = np.zeros(gray.shape, bool)
-    ground[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = True
+    x0, y0, x1, y1 = (max(0, int(v)) for v in (box[0] + edge, box[1] + edge, box[2] - edge, box[3] - edge))
+    part = gray[y0:y1, x0:x1].astype(np.float32)
     for line in lines:
         pad = 0.25 * tall(line)
-        ground[max(0, int(line.box[1] - pad)):max(0, int(line.box[3] + pad)), max(0, int(line.box[0] - pad)):max(0, int(line.box[2] + pad))] = False
-    rest = gray[ground].astype(np.int16)
-    return rest.size > 0 and float((np.abs(rest - np.median(rest)) > GROUND[0]).mean()) < GROUND[1]
+        part[max(0, int(line.box[1] - pad) - y0):max(0, int(line.box[3] + pad) - y0), max(0, int(line.box[0] - pad) - x0):max(0, int(line.box[2] + pad) - x0)] = np.nan
+    return part
+
+
+def even(part: np.ndarray) -> bool:
+    ground = part[~np.isnan(part)]
+    return ground.size > 0 and float((np.abs(ground - np.median(ground)) > GROUND[0]).mean()) < GROUND[1]
+
+
+def page_columns(gray: np.ndarray) -> np.ndarray:
+    """Each column's shade over the whole page (every fourth row), kept for the page last asked about."""
+    if PAGE_COLUMNS[0] is not gray:
+        PAGE_COLUMNS[:] = [gray, np.median(gray[::4], axis=0).astype(np.float32)]
+    return PAGE_COLUMNS[1]
+
+
+def streaky_even(gray: np.ndarray, box: Box, part: np.ndarray) -> bool:
+    """Whether the ground of a box on paper with grey streaks down it is even once the page's own streaks are taken off (and then the shade
+    of each row, for tinted rows): streaks run the whole height of the page, the bars of a chart do not. Off on pages without streaks."""
+    seen = ~np.isnan(part)
+    if seen.sum() < 64:
+        return False
+    edge = max(4, int(0.04 * min(box[2] - box[0], box[3] - box[1])))
+    x0 = max(0, int(box[0] + edge))
+    cols = page_columns(gray)[x0:x0 + part.shape[1]]
+    if len(cols) != part.shape[1] or np.ptp(cols) < STREAK_RANGE:
+        return False
+    flat = part - cols[None] + float(np.median(cols))
+
+    def level(p: np.ndarray) -> bool:
+        g = p[~np.isnan(p)]
+        return float((np.abs(g - np.median(g)) > GROUND[0]).mean()) < STREAK_SHARE
+
+    if level(flat):
+        return True
+    whole = float(np.median(flat[seen]))
+    rows = np.array([np.median(r[~np.isnan(r)]) if (~np.isnan(r)).any() else whole for r in flat], np.float32)
+    return level(flat - rows[:, None] + whole)
+
+
+def only_text(gray: np.ndarray, box: Box, lines: list[Line]) -> bool:
+    """Whether a box holds nothing but text on an even ground, as a coloured text box does, or on level bands, as the tinted rows of a table do."""
+    part = ground_of(gray, box, lines)
+    if min(part.shape) < 8 or np.isnan(part).all():
+        return False
+    if sum(len(line.text.split()) > 1 for line in lines) >= 2 and even(part):
+        return True
+    if STREAK_TEXT and len(lines) >= STREAK_LINES and not even(part) and streaky_even(gray, box, part):
+        return True
+    seen = np.flatnonzero((~np.isnan(part)).any(1))
+    rows = np.interp(np.arange(len(part)), seen, np.nanmedian(part[seen], axis=1))
+    if np.ptp(rows) < BAND_SHADE or not lines and np.count_nonzero(np.diff(rows > (rows.min() + rows.max()) / 2)) < 3:
+        return False
+    shade = np.median(part, axis=0) if not lines else np.zeros(part.shape[1])
+    rule = np.abs(shade - np.median(shade)) > GROUND[0]
+    off, lean = ~np.isnan(part) & ~(rule & (rule.mean() < BAND_RULE)), max(1, round(BAND_LEAN * part.shape[1]))
+    for step in (-lean, 0, lean):
+        near = rows[np.clip(np.arange(len(rows)) + step, 0, len(rows) - 1)]
+        off &= np.abs(part - near[:, None]) > GROUND[0]
+    return float(off.sum()) < GROUND[1] * np.count_nonzero(~np.isnan(part))
+
+
+def seen_pictures(gray: np.ndarray, chances: np.ndarray, lines: list[Line], inked: list[Box]) -> list[Box]:
+    """The pictures the page finder sees; and of those that only their ink tells of (`inked`), where it sees neither picture nor table, the
+    ones with more in them than an even ground."""
+    (height, width), at = gray.shape, chances[NAMES.index("picture")]
+    (rows, cols), found = at.shape, []
+    cores = [c for c in regions(at > PICTURE_CORE) if (c[2] - c[0]) * (c[3] - c[1]) >= PICTURE_CORE_CELLS]
+    for x0, y0, x1, y1 in regions(at > PICTURE_SEEN):
+        box = (x0 * width / cols, y0 * height / rows, x1 * width / cols, y1 * height / rows)
+        written = sum(inside_share(box, line.box) for line in lines)
+        if ((x1 - x0) * (y1 - y0) >= PICTURE_LEAST * rows * cols and written <= PICTURE_TEXT
+                and any(x0 <= c[0] and y0 <= c[1] and c[2] <= x1 and c[3] <= y1 for c in cores)):
+            found.append(box)
+    found = [f for f in found if not any(area_of(other) > area_of(f) and inside_share(f, other) > 0.8 for other in found)]
+    for box in inked:
+        if (not any(inside_share(box, f) > 0.2 or inside_share(f, box) > 0.5 for f in found) and share(chances, box, height, width, "table") < TABLE_NO_PICTURE
+                and not even(ground_of(gray, box, [line for line in lines if inside(line, box)]))):
+            found.append(box)
+    return found
+
+
+def without_specks(ink: np.ndarray) -> np.ndarray:
+    """The cells with ink that have ink beside them too: dirt on a scan stands alone, a drawing goes on."""
+    wide = np.pad(ink, 1).astype(np.uint8)
+    rows = wide[:-2] + wide[1:-1] + wide[2:]
+    return ink & (rows[:, :-2] + rows[:, 1:-1] + rows[:, 2:] > 1)
 
 
 def pictures(gray: np.ndarray, lines: list[Line], body: float) -> list[Box]:
@@ -1041,7 +1157,9 @@ def pictures(gray: np.ndarray, lines: list[Line], body: float) -> list[Box]:
     if h < 4 or w < 4:
         return []
     grid = gray[:h * cell, :w * cell].reshape(h, cell, w, cell)
-    ink = ((grid < 160).mean(axis=(1, 3)) >= 0.04) | ((grid < 215).mean(axis=(1, 3)) >= 0.5)
+    paper = float(np.percentile(grid.mean(axis=(1, 3)), 90))
+    mark, tint = min(160.0, paper - PAPER_DARKER[0]), min(215.0, paper - PAPER_DARKER[1])
+    ink = without_specks((grid < mark).mean(axis=(1, 3)) >= 0.04) | ((grid < tint).mean(axis=(1, 3)) >= 0.5)
     text = np.zeros_like(ink)
     for line in lines:
         pad = 0.25 * tall(line)
@@ -1076,7 +1194,8 @@ def pictures(gray: np.ndarray, lines: list[Line], body: float) -> list[Box]:
                 box[1] <= (line.box[1] + line.box[3]) / 2 <= box[3] and line.box[2] >= box[0] - 2 * tall(line)
                 and line.box[0] <= box[2] + 2 * tall(line) for line in lines):
             continue
-        kept.append(with_labels(box, lines, body))
+        at_edge = min(box[0], box[1]) <= 2 * cell or box[2] >= width - 2 * cell or box[3] >= height - 2 * cell
+        kept.append(box if at_edge else with_labels(box, lines, body))
     return merged(kept)
 
 
@@ -1325,10 +1444,14 @@ def around(points: list[tuple[float, float]]) -> Box:
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def upright(image: Image.Image | np.ndarray) -> Image.Image:
+    return Image.fromarray(image) if isinstance(image, np.ndarray) else ImageOps.exif_transpose(image)
+
+
 def layout(image: Image.Image | np.ndarray, lines: list[Line], words: dict | None = None, roles: Roles | None = None,
            nets: list | None = None, line_nets: list | None = None) -> list[Block]:
     """The blocks of one page in reading order, from its picture and the lines read on it."""
-    picture = Image.fromarray(image) if isinstance(image, np.ndarray) else ImageOps.exif_transpose(image)
+    picture = upright(image)
     gray = np.asarray(picture.convert("L"))
     slope = page_lean(gray, lines) if lines else 0.0
     if abs(slope) < LEVEL_FROM:
@@ -1392,8 +1515,17 @@ def bears_out(grid: Grid, inner: list[Line], lines: list[Line], marks: list[Box]
     return apart <= most
 
 
+def as_one_table(areas: list[list[list[Line]]], lines: list[Line], boxes: list[Box]) -> list[list[list[Line]]]:
+    """The tables' rows with the lines in the boxes as one table."""
+    mine = [line for line in lines if any(inside(line, box) for box in boxes)]
+    ids = {id(line) for line in mine}
+    areas = [[row for row in ([line for line in row if id(line) not in ids] for row in area) if row] for area in areas]
+    return [area for area in areas if area] + ([table_lines(mine)] if mine else [])
+
+
 def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Line], words: dict | None = None, roles: Roles | None = None,
-                 nets: list | None = None, line_nets: list | None = None) -> list[Block]:
+                 nets: list | None = None, line_nets: list | None = None, one_table: list[Box] | None = None) -> list[Block]:
+    """The blocks of a level page; `one_table`: the boxes of lines known to make one table."""
     height, width = gray.shape
     lines = in_order([line for line in lines if line.text.strip()], width)
     chances, table_edges = roles.look(gray, [w.box for line in lines for w in (line.words or [line])]) if roles is not None else (None, None)
@@ -1458,7 +1590,10 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
         ruled.append(table)
     taken = {id(line) for t in ruled for line in t.lines}
     lines = [line for line in lines if id(line) not in taken]
-    figures = [Block("figure", box=box) for box in pictures(gray, lines, body)
+    drawings = pictures(gray, lines, body)
+    if chances is not None:
+        drawings = seen_pictures(gray, chances, lines, drawings)
+    figures = [Block("figure", box=box) for box in drawings
                if not any(overlap(box, t.box) > 0.5 * max(1.0, (box[2] - box[0]) * (box[3] - box[1])) for t in ruled)]
     if chances is not None:
         figures = [Block("figure", box=box) for box in (beside_tables(f.box, marks, chances, height, width) for f in figures) if box]
@@ -1485,7 +1620,7 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
                 if sign:
                     row = [Line(f"{sign} {row[0].text}", row[0].box, row[0].confidence, row[0].row, row[0].polygon, row[0].words)]
             kept = [line for line in row if any(c.isalnum() or c in "☐☑" for c in line.text) or len(row) > 2 and line.text.strip() in DASHES
-                    or len(row) > 1 and line.text.strip() in SIGNS]
+                    or len(row) > 1 and line.text.strip() in SIGNS or len(row) > DASH_ROW and NIL.match(line.text.strip())]
             if any(line.text.strip() not in DASHES | SIGNS for line in kept):
                 out += [kept] if chances is None or id(row[0]) in area else head_rows(kept, chances, height, width, known)
         return out
@@ -1500,6 +1635,8 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
     found = look(rows, {})
     if chances is not None:
         areas = table_areas(lines, chances, height, width, table_edges, nets, drawn, body)
+        if one_table:
+            areas = as_one_table(areas, lines, one_table)
         if areas:
             lines, areas = dashed(gray, lines, areas)
             area = {id(line): k for k, group in enumerate(areas) for row in group for line in row}
@@ -1560,24 +1697,41 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
                 table.header = heads
             table.columns = column_sides(boxes, table.spans, len(table.cells[0]) if table.cells else 0)
             table.cells = moved_dollars(with_dollars(table.cells)) if MOVE_DOLLARS else with_dollars(table.cells)
+            if INK_DASHES:
+                table.cells = ink_dashes(gray, table.cells, table.spans, boxes, table.columns, heads if made is not None else head_count(table.cells))
             if made is None:
                 table.cells, table.spans = join_heads(table.cells, table.spans, boxes, drawn[0])
                 table.spans = reach_down(table.cells, table.spans, head_count(table.cells))
             if UNITS_ROWS:
                 table.cells, table.spans = units_rows(table.cells, table.spans, heads if made is not None else head_count(table.cells))
+            if DECIMAL_POINTS:
+                table.cells = decimal_points(table.cells, heads if made is not None else head_count(table.cells))
+            if THIN_LABELS:
+                table.cells, table.spans = thin_label_column(table.cells, table.spans, heads if made is not None else head_count(table.cells))
+                if table.cells and len(table.columns) == len(table.cells[0]) + 1:
+                    one, two = table.columns[0], table.columns[1]
+                    both_sides = (min(one[0], two[0]), max(one[1], two[1])) if one and two else one or two
+                    table.columns = [both_sides] + table.columns[2:]
             blocks.append(table)
             k = end
             continue
         row = rows[k]
         k += 1
         if len(row) > 1:
-            blocks.append(Block("row", row, span(row), " ".join(line.text for line in row)))
+            block = Block("row", row, span(row), " ".join(line.text for line in row))
+            if blocks and blocks[-1].kind == "table" and last_row(block, blocks[-1], body):
+                table = blocks[-1]
+                table.cells.append(as_row(block, table))
+                table.lines, table.box = table.lines + row, union(table.box, block.box)
+            else:
+                blocks.append(block)
         elif blocks and blocks[-1].kind == "p" and blocks[-1].lines[-1].box not in led and goes_on(blocks[-1], row[0]):
             blocks[-1].lines.append(row[0])
             blocks[-1].box = union(blocks[-1].box, row[0].box)
         else:
             blocks.append(Block("p", [row[0]], row[0].box))
 
+    blocks = side_captions(blocks, figures, known, body)
     for b in blocks:
         if b.kind == "p":
             b.text = joined(b.lines, words)
@@ -1591,7 +1745,7 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
         if b.kind == "p" and b.lines[-1].box in led:
             b.kind = "li"
         if b.kind == "p":
-            if CAPTION.match(b.text) or known and known.chance(b.lines, "caption") >= LINE_CAPTION:
+            if CAPTION.match(b.text) and not SPEAKS.match(b.text) or known and known.chance(b.lines, "caption") >= LINE_CAPTION:
                 b.kind = "caption"
             elif known_heading(b, known) if known else role_heading(b, chances, height, width):
                 b.kind = "h"
@@ -1628,7 +1782,10 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
             break
         else:
             shown = beside(b, blocks, CAPTION_SIDE * body) if kind == "figure" else None
-            if shown is not None:
+            over = next_picture(b, blocks, CAPTION_FAR * body) if kind == "figure" and shown is None else None
+            if over is not None:
+                over.caption, over.above, b.kind = b.text, b.box[1] < over.box[1], "gone"
+            elif shown is not None:
                 shown.caption, b.kind = f"{shown.caption} {b.text}".strip(), "gone"
             else:
                 b.kind = "p"
@@ -1652,6 +1809,47 @@ def without_edges(box: Box, texts: list[Box]) -> Box:
             if y0 + edge > t[3] > y0 >= t[1]:
                 y0 = t[3]
     return x0, y0, x1, y1
+
+
+def side_captions(blocks: list[Block], pictures: list[Block], known: Known | None, body: float) -> list[Block]:
+    """Captions of pictures that stand side by side, one block each: a row of pieces of which one begins like a caption right over or under a
+    picture, with the rows right under it that go on in line with the pieces. A label alone ("Figure 3.") keeps the title beside it, and a row
+    away from pictures, as in a list of figures, stays whole."""
+    out: list[Block] = []
+    near = lambda line: any(across(line.box, f.box) > 0 and max(line.box[1] - f.box[3], f.box[1] - line.box[3]) <= CAPTION_FAR * body for f in pictures)
+    caption = lambda line: (bool(CAPTION.match(line.text)) or known is not None and known.chance([line], "caption") >= LINE_CAPTION) and near(line)
+    open_: list[Block] = []
+    for b in blocks:
+        lines = b.lines if b.kind == "row" or b.kind == "p" and len(b.lines) == 1 else []
+        under = [[c for c in open_ if across(line.box, c.box) > 0 and line.box[1] - c.box[3] < 0.8 * body and not CAPTION.match(line.text)] for line in lines]
+        if open_ and lines and all(len(c) == 1 for c in under):
+            for line, (c,) in zip(lines, under):
+                c.lines.append(line)
+                c.box = union(c.box, line.box)
+        elif b.kind == "row" and any(caption(line) for line in b.lines):
+            open_ = []
+            for line in b.lines:
+                if open_ and CAPTION.fullmatch(" ".join(x.text for x in open_[-1].lines).strip()) and not CAPTION.match(line.text):
+                    open_[-1].lines.append(line)
+                    open_[-1].box = union(open_[-1].box, line.box)
+                else:
+                    open_.append(Block("p", [line], line.box))
+            out += open_
+        else:
+            open_ = []
+            out.append(b)
+    return out
+
+
+def next_picture(caption: Block, blocks: list[Block], far: float) -> Block | None:
+    """The picture without a caption that stands nearest right over or under a caption, with no text between the two."""
+    gap = lambda f: max(caption.box[1] - f.box[3], f.box[1] - caption.box[3])
+    free = [f for f in blocks if f.kind == "figure" and not f.caption and across(f.box, caption.box) > 0 and gap(f) <= far]
+    for f in sorted(free, key=gap):
+        y0, y1 = min(f.box[3], caption.box[3]), max(f.box[1], caption.box[1])
+        if not any(b is not f and b is not caption and b.kind not in ("gone", "head", "foot") and across(b.box, caption.box) > 0 and y0 < (b.box[1] + b.box[3]) / 2 < y1 for b in blocks):
+            return f
+    return None
 
 
 def beside(caption: Block, blocks: list[Block], near: float) -> Block | None:
@@ -1936,16 +2134,35 @@ def page_html(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en"
     return "\n".join(out)
 
 
-def document(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en", words: dict | None = None) -> str:
-    """The web page for the blocks of each page."""
+def document(pages: list[tuple[int, list[Block]]], title: str, lang: str = "en", words: dict | None = None, looks: list[Over | None] | None = None) -> str:
+    """The web page for the blocks of each page; `looks`: for each page, what `Breaks` saw at the page break before it."""
     title = arrange(pages, title)
-    return page_html([(n, blocks) for (n, _), blocks in zip(pages, mended([b for _, b in pages], words)[0])], title, lang)
+    return page_html([(n, blocks) for (n, _), blocks in zip(pages, mended([b for _, b in pages], words, looks)[0])], title, lang)
+
+
+class Breaks:
+    """Looks over each page break as the pages of a document come in, for tables that go on; keeps no more than one page."""
+
+    def __init__(self, roles: Roles | None = None, nets: list | None = None, line_nets: list | None = None):
+        self.nets, self.before = (roles, nets, line_nets), None
+
+    def next(self, number: int, image: Image.Image | np.ndarray, lines: list[Line], blocks: list[Block], words: dict | None = None) -> Over | None:
+        """What the page `number` and the one before it show together; None when that is not at hand or no table comes near the page break."""
+        if not self.nets[1]:
+            return None
+        lay = lambda gray, lines, one_table=None: level_layout(lambda box: "", gray, lines, words, *self.nets, one_table)
+        before, self.before = self.before, (number, Side(np.asarray(upright(image).convert("L")), lines, blocks))
+        return look_over(before[1], self.before[1], lay) if before and before[0] == number - 1 else None
 
 
 def to_html(pages: list[tuple[Image.Image | np.ndarray, list[Line]]], title: str = "Scan", lang: str = "en",
             words: dict | None = None, roles: Roles | None = None, nets: list | None = None, line_nets: list | None = None) -> str:
     """A web page from page pictures and the lines OCR.read found on each."""
-    return document([(n, layout(image, lines, words, roles, nets, line_nets)) for n, (image, lines) in enumerate(pages, 1)], title, lang, words)
+    breaks, laid, looks = Breaks(roles, nets, line_nets), [], []
+    for n, (image, lines) in enumerate(pages, 1):
+        laid.append((n, layout(image, lines, words, roles, nets, line_nets)))
+        looks.append(breaks.next(n, image, lines, laid[-1][1], words))
+    return document(laid, title, lang, words, looks)
 
 
 def page_images(path: str | Path, dpi: float | None = None, pages: list[int] | None = None) -> Iterator[tuple[int, Image.Image, float | None]]:
@@ -1968,9 +2185,17 @@ def page_images(path: str | Path, dpi: float | None = None, pages: list[int] | N
             yield i + 1, ImageOps.exif_transpose(image).convert("RGB"), dpi or image_dpi(image)
 
 
+def asked_pages(path: Path, pages: list[int] | None) -> list[int]:
+    """The numbers of the pages to read, as they come: those of a PDF in the order asked for."""
+    numbers = page_numbers(path, pages)
+    return sorted(numbers, key=pages.index) if pages and path.suffix.lower() == ".pdf" else numbers
+
+
 def with_dollars(cells: list[list[str]]) -> list[list[str]]:
     """The cells with an S or a 5 before an amount read as the dollar sign that other cells in their row or column start with;
     a 5 on its own before an amount with a comma or a point is always one."""
+    if SPACED_TABLES and sum(bool((m := SPACED.search(text)) and m[1] not in ("5", "8")) for row in cells for text in row) >= 2:
+        return cells
     cells = [[SURELY_DOLLAR.sub("$ ", text) for text in row] for row in cells]
     for digit in (None, "5", "8"):
         signs = [(r, c) for r, row in enumerate(cells) for c, text in enumerate(row) if text.startswith("$")]
@@ -2051,6 +2276,8 @@ class Page:
     dpi: float
     picture: object = None
     runs_on: bool = False
+    over: Over | None = None
+    quarters: int = 0  # quarter turns to the left that set the page upright
 
 
 def page_words(ocr: OCR, lines: list[Line]) -> tuple[str, dict | None]:
@@ -2062,17 +2289,58 @@ def page_words(ocr: OCR, lines: list[Line]) -> tuple[str, dict | None]:
     return language, lexicon.of(language).freq
 
 
+def turned_left(image: Image.Image, quarters: int) -> Image.Image:
+    ways = Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_270
+    return image.transpose(ways[quarters - 1]) if quarters else image
+
+
+def set_upright(image: Image.Image, lines: list[Line]) -> tuple[Image.Image, list[Line], int]:
+    """The picture and lines of a page as they stand when it is turned the way its text runs, and by how many quarter turns to the left:
+    most pages stand like that already."""
+    quarters = lies(lines)
+    if not quarters:
+        return image, lines, 0
+    image = turned_left(image, quarters)
+    return image, [laid_line(line, 4 - quarters, (image.height, image.width)) for line in lines], quarters
+
+
+@dataclass
+class Kit:
+    """What it takes to read a page and lay it out."""
+    ocr: OCR
+    roles: Roles | None = None
+    nets: list | None = None
+    line_nets: list | None = None
+
+    @classmethod
+    def of(cls, ocr: OCR, roles: Roles | bool | None = None) -> Kit:
+        roles = page_roles(ocr) if roles is None or roles is True else roles or None
+        return cls(ocr, roles, page_tables(ocr), page_lines(ocr) if roles else None)
+
+    def page(self, number: int, image: Image.Image, dpi: float | None, lines: list[Line], keep: Callable[[Image.Image], object] | None = None) -> tuple[Page, Image.Image]:
+        """A page laid out, and its picture as it stands upright."""
+        image, lines, quarters = set_upright(image, lines)
+        blocks = layout(image, lines, page_words(self.ocr, lines)[1], self.roles, self.nets, self.line_nets)
+        return Page(number, blocks, lines, image.width, image.height, dpi or max(image.size) / PAGE_LENGTH, keep(image) if keep else None, quarters=quarters), image
+
+
 def read_pages(ocr: OCR, path: str | Path, dpi: float | None = None, pages: list[int] | None = None, cores: int | None = None,
                roles: Roles | bool | None = None, keep: Callable[[Image.Image], object] | None = None) -> list[Page]:
-    """Read an image file or PDF and lay out each page; `keep` turns each page picture into what its Page holds."""
-    roles = page_roles(ocr) if roles is None or roles is True else roles or None
-    nets, line_nets = page_tables(ocr), page_lines(ocr) if roles else None
-    read = ocr.read_files([path], dpi, pages, cores=cores)[0] if cores else None
-    done = []
-    for k, (n, image, d) in enumerate(page_images(path, dpi, pages)):
-        lines = read[k] if read is not None else ocr.read(image, d)
-        done.append(Page(n, layout(image, lines, page_words(ocr, lines)[1], roles, nets, line_nets), lines, image.width, image.height,
-                         d or max(image.size) / PAGE_LENGTH, keep(image) if keep else None))
+    """Read an image file or PDF and lay out each page; `keep` turns each page picture into what its Page holds. With `cores`, that many
+    pages are read and laid out at the same time, each in its own process."""
+    from samocr.at_once import documents_at_once
+
+    numbers = asked_pages(Path(path), pages) if cores and cores > 1 else []
+    if len(numbers) > 1 and (roles is None or isinstance(roles, bool)):
+        done, = documents_at_once(ocr, [path], dpi, [numbers], cores, roles is not False, keep)
+        return done
+    kit = Kit.of(ocr, roles)
+    done, breaks = [], Breaks(kit.roles, kit.nets, kit.line_nets)
+    with threads(cores):
+        for n, image, d in page_images(path, dpi, pages):
+            page, image = kit.page(n, image, d, ocr.read(image, d), keep)
+            page.over = breaks.next(n, image, page.lines, page.blocks, page_words(ocr, page.lines)[1])
+            done.append(page)
     return done
 
 
@@ -2081,4 +2349,4 @@ def export(ocr: OCR, path: str | Path, dpi: float | None = None, pages: list[int
     """Read an image file or PDF and return it as one web page; roles=False lays it out without the page finder."""
     done = read_pages(ocr, path, dpi, pages, cores, roles)
     language, words = page_words(ocr, [line for p in done for line in p.lines])
-    return document([(p.number, p.blocks) for p in done], Path(path).stem, lang or language, words)
+    return document([(p.number, p.blocks) for p in done], Path(path).stem, lang or language, words, [p.over for p in done])

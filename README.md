@@ -36,13 +36,16 @@ Seconds a page on one core of a Ryzen 7 5800X3D, 47 or 48 of those pages at each
 | RapidOCR | 4.5 | 4.7 | 3.2 |
 | Tesseract | **0.5** | **0.6** | **0.4** |
 
-Tesseract is much faster. All three SamOCR sizes are more accurate, most of all on poor scans. The second look costs most where many lines are unsure: on these poor scans standard and large take 1.5 to 1.6 times as long as in 0.1.7, on handwriting about twice as long, and large can take twice as long as 0.1.7's large on noisy scanned forms. The machine was busy when 0.1.8 was timed, so each size was read in turn with 0.1.7's on the same core, and the times above are 0.1.7's quiet times scaled by that ratio.
+Tesseract is much faster. All three SamOCR sizes are more accurate, most of all on poor scans. The second look costs most where many lines are unsure: on these poor scans standard and large take 1.5 to 1.6 times as long as in 0.1.7, on handwriting about twice as long, and large can take twice as long as 0.1.7's large on noisy scanned forms. The machine was busy when 0.1.8 was timed, so each size was read in turn with 0.1.7's on the same core, and the times above are 0.1.7's quiet times scaled by that ratio. 0.1.9 and 0.1.10 read each line with the same networks and code as 0.1.8, so these times were not measured again. 0.1.10 builds its word tables in 0.9 s instead of 4.6 s when it starts.
 
-`--cores N` reads N pages at the same time. 48 good scans on a Ryzen 7 5700X (8 cores), measured with 0.1.3:
+`--cores N` reads and lays out N pages at the same time, and many files given at once share the same processes. The output is the same whatever the number of cores. 14 scanned documents of 2 to 39 pages (240 pages), each written as HTML, PDF, Word, Excel, Markdown and text, standard quality, on a Ryzen 7 5800X3D (8 cores):
 
-| Seconds for 48 pages | One page at a time | 1 core | 2 cores | 4 cores | 8 cores |
-|---|---|---|---|---|---|
-| SamOCR | 72 | 151 | 93 | 59 | **44** |
+| Seconds for 240 pages | one page at a time | 2 cores | 4 cores | 8 cores |
+|---|---|---|---|---|
+| SamOCR 0.1.10 | 403 | 513 | 246 | **201** |
+| SamOCR 0.1.9 | | | | 410 |
+
+Most memory at 8 cores 7.5 GB, at 4 cores 4.4 GB, one page at a time 1.4 GB.
 
 ### Tilted pages and photos
 
@@ -63,7 +66,7 @@ The 100 validation receipts of [CORD v2](https://github.com/clovaai/cord), photo
 
 | CORD validation | light | standard | large |
 |---|---|---|---|
-| SamOCR 0.1.9 | 92.4 | **93.9** | **93.9** |
+| SamOCR 0.1.10 and 0.1.9 | 92.4 | **93.9** | **93.9** |
 | SamOCR 0.1.8 | 85.8 | 87.5 | 86.4 |
 
 ### Handwriting
@@ -180,27 +183,35 @@ How the layout is found:
 - Line networks (`lines.pt`) look at each line with its neighbours and decide what is a heading and where a paragraph ends.
 - Table networks (`tables.pt`) decide which words share a cell, a row and a column and which cells span several. Drawn lines, pale lines and shaded cells help them, but a table does not need any. New in 0.1.8, another network looks at all the text of a table together and finds the rows that title a section, like "Current assets". In HTML each of them starts a row group, the header rows are the table's head, headings over several columns name their group of columns, and the labels in the first column head their rows, so a screen reader can tell where each cell belongs.
 - Contents pages come out as lists, captions beside a picture stay with it, and footnotes come after the last column. A bullet the reader left out is looked for in the picture.
-- A table, paragraph or list item that runs over the end of a page comes out in one piece, and so does a table that goes on in the next column. Only the searchable PDF and the plain text keep the pages as they are.
+- A table, paragraph or list item that runs over the end of a page comes out in one piece, and so does a table that goes on in the next column. Only the searchable PDF and the plain text keep the pages as they are. New in 0.1.10, the end of one page and the start of the next are laid out together as one picture, so a table whose lower part looks different on its own page (fewer columns, a few rows taken for text) is still one table. On 32 annual-report tables that go on over a page break, from documents never used in training, 30 came out as one table and none was joined by mistake (TEDS 0.969).
+- New in 0.1.10, a page that lies on its side or upside down is turned before it is read (`--no-turning` or `OCR(turn_pages=False)` to stop it). On 844 pages that stand, none was turned by mistake.
 
 How it compares, on 90 Word, web and e-book files (30, 40 and 20) printed to PDF and made to look scanned. None of them was used while building it, and each version below was tried on them once. The key is each file's own structure, scored with the measures of [OpenDataLoader Bench](https://github.com/opendataloader-project/opendataloader-bench): reading order, tables (TEDS, on the 40 files that have one) and headings (on the 74 that have them).
 
 | | overall | reading order | tables | headings |
 |---|---|---|---|---|
+| SamOCR 0.1.10 | 0.784 | **0.942** | 0.575 | **0.690** |
 | SamOCR 0.1.9 | **0.785** | **0.942** | 0.580 | **0.690** |
 | SamOCR 0.1.8 | **0.785** | **0.942** | **0.582** | **0.690** |
 | SamOCR 0.1.7 | 0.781 | **0.942** | 0.561 | 0.687 |
+
+0.1.10 is level with 0.1.9 here. Its tables are half a point lower: of the 40 files with tables, 5 lost and 4 gained, most of all one web page whose table went from 0.997 to 0.918.
 | Docling 2.150.1 | 0.761 | 0.925 | 0.512 | 0.684 |
 
-Tables alone, 491 of them on 400 more pages made to look scanned: annual reports and medical articles from [FinTabNet](https://developer.ibm.com/exchanges/data/all/fintabnet/) and [PubTables-1M](https://github.com/microsoft/table-transformer), whose cells are known. No page comes from a document that any training set holds, and each version below was tried on them once. 1.0 means every cell, span and word is right (TEDS), and a table that was not found counts as 0. "No mistake" counts the tables whose rows, columns and spans are all right.
+Tables alone, 460 of them on 400 more pages made to look scanned: annual reports and medical articles from [FinTabNet](https://developer.ibm.com/exchanges/data/all/fintabnet/) and [PubTables-1M](https://github.com/microsoft/table-transformer), whose cells are known. No page comes from a document that any training set holds. 1.0 means every cell, span and word is right (TEDS), and a table that was not found counts as 0. "No mistake" counts the tables whose rows, columns and spans are all right.
 
-| | annual reports (261 tables) | no mistake | medical articles (230 tables) | no mistake |
+The answer keys of these two sets were made by matching each table with the document's own data, not by people, and some of them are wrong. New in 0.1.10, every table that a SamOCR version did not read exactly (112 of 491) was looked at beside its page, without the program's reading. 31 were left out: 8 pages that cannot be read, 14 keys whose cells, spans or headings do not match the page, and 9 whose text is wrong (minus signs, Greek letters and arrows come out as other characters, or the words are in the wrong case). All versions below are scored on the 460 that are left.
+
+| | annual reports (254 tables) | no mistake | medical articles (206 tables) | no mistake |
 |---|---|---|---|---|
-| SamOCR 0.1.9 large | **0.939** | **84.7%** | **0.903** | 70.4% |
-| SamOCR 0.1.9 | 0.935 | 83.1% | **0.903** | **71.3%** |
-| SamOCR 0.1.8 | 0.929 | 82.4% | 0.894 | 69.6% |
-| Docling 2.150.1 | 0.836 | 10.7% | 0.760 | 24.3% |
+| SamOCR 0.1.10 large | **0.950** | 87.0% | **0.936** | 80.1% |
+| SamOCR 0.1.10 | **0.950** | **87.4%** | 0.933 | **81.1%** |
+| SamOCR 0.1.9 large | **0.950** | 87.0% | 0.928 | 78.6% |
+| SamOCR 0.1.9 | 0.947 | 85.4% | 0.928 | 79.6% |
+| SamOCR 0.1.8 | 0.939 | 84.6% | 0.918 | 77.7% |
+| Docling 2.150.1 | 0.846 | 11.0% | 0.772 | 26.2% |
 
-The table numbers of 0.1.8's README (0.919 and 0.887) came from pages that shared documents with the table networks' training and were about 1 to 2 points too high.
+On all 491 tables, wrong keys included, as in 0.1.9's README: 0.1.10 0.938 and 85.1% on annual reports, 0.908 and 73.0% on articles (0.1.9: 0.935 and 83.1%, 0.903 and 71.3%). The table numbers of 0.1.8's README (0.919 and 0.887) came from pages that shared documents with the table networks' training and were about 1 to 2 points too high.
 
 
 On the 200 OpenDataLoader Bench pages I built it on, also made to look scanned, it gets 0.938 overall against 0.888 for Docling (0.1.7: 0.934). Weak spots: tables inside tables, forms with boxes side by side, narrow columns of text side by side that are sometimes read across, words inside charts and screenshots that come out as text, and bold lines that look like headings but were not meant as one.

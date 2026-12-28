@@ -185,3 +185,43 @@ def reach_down(grid: list[list[str]], spans: Spans, heads: int) -> Spans:
         if held >= GROUPED or (len(groups) > 2 and held >= 0.5 if numbers else len(groups) > 1 or held >= 0.5):
             out[a, 0] = (b - a, 1)
     return out
+
+
+FIGURE = re.compile(r"^[(\-$€£¥]*\s*[\d.,]*\d[\d.,]*\s*%?\)?$")
+DOTS = re.compile(r"^[.…·_\-\s]+$")
+THIN_SHARE = 0.3
+
+
+def thin_label_column(grid, spans, heads):
+    """A column right after the row labels that is empty in most body rows and holds no figures, only a label's
+    continuation (like "Awards (in millions)" beside "Stock Compensation"), leader dots or specks, while the column after it
+    holds figures: its words go back to their labels and the column goes."""
+    n = len(grid[0]) if grid else 0
+    if n < 3:
+        return grid, spans
+    body = range(heads, len(grid))
+    if not len(body):
+        return grid, spans
+    if any(grid[r][1].strip() for r in range(heads)):
+        return grid, spans
+    if any(c == 1 and grid[a][1].strip() for (a, c) in spans):
+        return grid, spans
+    filled = [r for r in body if grid[r][1].strip()]
+    words = [r for r in filled if not DOTS.match(grid[r][1].strip())]
+    figures = sum(bool(FIGURE.match(grid[r][2].strip())) for r in body)
+    if len(words) > THIN_SHARE * len(body) or 2 * figures < len(body):
+        return grid, spans
+    if any(FIGURE.match(grid[r][1].strip()) for r in filled):
+        return grid, spans
+    out = [list(row) for row in grid]
+    for r in filled:
+        t = out[r][1].strip()
+        if not DOTS.match(t) and (len(t) > 2 or any(ch.isalpha() for ch in t) and len(t) > 1):
+            out[r][0] = f"{out[r][0]} {t}".strip()
+    out = [row[:1] + row[2:] for row in out]
+    moved = {}
+    for (a, c), (h, w) in spans.items():
+        if c == 1 and w == 1:
+            continue
+        moved[(a, c - 1 if c > 1 else c)] = (h, w - 1 if c < 1 < c + w or c == 1 else w)
+    return out, {k: v for k, v in moved.items() if v != (1, 1) and v[1] > 0}

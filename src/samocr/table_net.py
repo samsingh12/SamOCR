@@ -22,6 +22,7 @@ PITCH_FEATURES = 11
 ROOM_FEATURES = 7
 WORD_IDS = 4096
 PAIRS = 12
+PAIRS_AT_ONCE = 2048  # pairs of pieces that a processor takes at a time: their numbers stay in its cache
 CUT = 0.5
 OWN_HEAD = 1  # the networks that tell tables apart also name the header cells and the text outside the table
 OWN_MEMBER = 1
@@ -31,8 +32,13 @@ LEAN_MOST = 0.04
 LEAN_PAIRS = 10
 LEAN_GAIN = 1.05
 NUMBER = re.compile(r"^[(\-$€£¥]*[\d.,]*\d[\d.,]*%?\)?$")
+AMOUNT = re.compile(r"\(?[$€£¥]?\d+(?:,\d{3})*(?:\.\d+)?\)?%?\)?[.,]?")
+SIGNS_BEFORE = "$€£¥"
+NEAR_ROWS = 8
 SIGNS = re.compile(r"[$€£¥%()]")
 BESIDE_APART = 0.5
+ROW_LINES = 0.5  # weight of the line-level row head, where a network has one
+ROW_REACH = 3
 OVER_APART = 0.8
 
 
@@ -108,16 +114,16 @@ def pieces(lines: list[Line], down: list, body: float) -> tuple[list[list[Word]]
     where one reading line ends and the next begins: header cells of tight tables stand closer than PIECE_GAP."""
     out: list[list[Word]] = []
     line_of: list[int] = []
-    for n, row in enumerate(visual_lines(lines)):
-        words = sorted(((w, k) for k, x in enumerate(row) for w in (x.words or [Word(x.text, x.box, x.confidence)])),
-                       key=lambda p: p[0].box[0])
+    rows = [sorted(((w, k) for k, x in enumerate(row) for w in (x.words or [Word(x.text, x.box, x.confidence)])), key=lambda p: p[0].box[0])
+            for row in visual_lines(lines)]
+    for n, words in enumerate(rows):
         run: list[Word] = []
         last = -1
-        for w, k in words:
+        for at, (w, k) in enumerate(words):
             if run:
                 end, mid = run[-1].box[2], (w.box[1] + w.box[3]) / 2
                 ruled = any(end - 2 <= x <= w.box[0] + 2 and y0 <= mid <= y1 for x, y0, y1 in down)
-                if w.box[0] - end > PIECE_GAP * body or ruled or k != last:
+                if w.box[0] - end > PIECE_GAP * body or ruled or k != last or next_amount(run[-1], w, words[at + 1:at + 2], rows[max(0, n - NEAR_ROWS):n + NEAR_ROWS + 1], body):
                     out.append(run)
                     line_of.append(n)
                     run = []
@@ -127,6 +133,36 @@ def pieces(lines: list[Line], down: list, body: float) -> tuple[list[list[Word]]
             out.append(run)
             line_of.append(n)
     return out, line_of
+
+
+def next_amount(left: Word, right: Word, then: list, rows: list, body: float) -> bool:
+    """Whether the next column's amount begins at `right`: a currency sign, alone or with its figure, straight after a whole figure, while at
+    least two lines near it have a wide gap between what stands in line with the one and with the other."""
+    own = [right] + [w for w, _ in then if right.text in SIGNS_BEFORE and w.box[0] - right.box[2] <= PIECE_GAP * body]
+    if not AMOUNT.fullmatch(left.text) or right.text[:1] not in SIGNS_BEFORE or not any(ch.isdigit() for w in own for ch in w.text):
+        return False
+    end = own[-1].box[2]
+    level = lambda w, x0, x1: min(w.box[2], x1) - max(w.box[0], x0) > 0.5 * min(w.box[2] - w.box[0], x1 - x0)
+    beside = [any(b.box[0] - a.box[2] > PIECE_GAP * body and level(a, left.box[0], left.box[2]) and level(b, right.box[0], end)
+                  for (a, _), (b, _) in zip(row, row[1:])) for row in rows]
+    return sum(beside) >= 2
+
+
+def part_columns(place: list[tuple[int, int, int, int]], spots: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """Where two cells that stand beside each other claim the same place, the right one begins where the left one ends."""
+    place, order = list(place), sorted(range(len(place)), key=lambda k: spots[k, 0])
+    for n, a in enumerate(order):
+        for b in order[n + 1:]:
+            (r0, r1, c0, c1), (s0, s1, d0, d1) = place[a], place[b]
+            if max(r0, s0) >= min(r1, s1) or max(c0, d0) >= min(c1, d1) or (spots[b, 0] + spots[b, 2]) / 2 <= spots[a, 2]:
+                continue
+            if d0 > c0:
+                place[a] = (r0, r1, c0, d0)
+            elif d1 > c1:
+                place[b] = (s0, s1, c1, d1)
+            elif c1 - c0 > 1:
+                place[a], place[b] = (r0, r1, c0, c1 - 1), (s0, s1, c1 - 1, c1)
+    return place
 
 
 def piece_boxes(ps: list[list[Word]]) -> np.ndarray:
@@ -290,14 +326,29 @@ def pair_features(boxes: torch.Tensor, line: torch.Tensor, body: torch.Tensor, v
                         (gap == 0).float(), (gap.abs() / 10).clamp(max=2), v, h], -1)
 
 
+def over_pairs(net: nn.Module, x: torch.Tensor, *more: torch.Tensor) -> torch.Tensor:
+    """`net` on every two pieces: on what the two are together (sum, product, difference) and on `more` about them. A processor takes a few
+    rows of pairs at a time: the same numbers in half the time, and a page of small print needs no gigabytes for them."""
+    n = x.shape[1]
+    step = max(1, n if net.training or x.device.type != "cpu" else PAIRS_AT_ONCE // max(1, n))
+    out = []
+    for i in range(0, max(1, n), step):
+        a, c = x[:, i:i + step, None], x[:, None]
+        out.append(net(torch.cat([a + c, a * c, (a - c).abs(), *(m[:, i:i + step] for m in more)], -1)))
+    return torch.cat(out, 1)
+
+
 class TableNet(nn.Module):
     """Pieces through a transformer; for every two pieces, same cell / same row / same column (/ same table); for each piece, whether
     it belongs to a table and whether it is a column header. A second look reads the first pair guesses as attention biases."""
 
     def __init__(self, d: int = 96, layers: int = 3, heads: int = 4, refine: int = 1, text: int = 0, near: int = 0, pitch: int = 0, room: int = 0,
-                 own: int = 0):
+                 own: int = 0, lines: int = 0):
         super().__init__()
         self.config = {"d": d, "layers": layers, "heads": heads, "refine": refine, "text": text, "near": near, "pitch": pitch, "room": room, "own": own}
+        if lines:
+            self.config["lines"] = lines
+        self.lines = lines
         says = 3 + own
         self.heads, self.text, self.near, self.pitch, self.room = heads, text, near, pitch, room
         seen = FEATURES + (TEXT_FEATURES if text else 0) + (PITCH_FEATURES if pitch else 0) + (ROOM_FEATURES if room else 0)
@@ -318,6 +369,25 @@ class TableNet(nn.Module):
             self.pair2 = nn.Sequential(nn.Linear(3 * d + PAIRS + says, d), nn.GELU(), nn.Linear(d, d), nn.GELU(), nn.Linear(d, says))
         self.member = nn.Sequential(nn.Linear(d, d // 2), nn.GELU(), nn.Linear(d // 2, 1))
         self.head = nn.Sequential(nn.Linear(d, d // 2), nn.GELU(), nn.Linear(d // 2, 1))
+        if lines:
+            self.lpos = nn.Linear(4, d)
+            self.lenc = nn.TransformerEncoder(nn.TransformerEncoderLayer(d, heads, 2 * d, 0.1, batch_first=True, norm_first=True), lines,
+                                              enable_nested_tensor=False)
+            self.lnext = nn.Sequential(nn.Linear(3 * d, d), nn.GELU(), nn.Linear(d, 1))
+
+    def line_rows(self, x, boxes, line, body, mask):
+        """For each line of text and the next (by line number), the logit that they are one row: (batch, lines - 1)."""
+        b, n = line.shape
+        most = int(line.max()) + 2
+        on = torch.zeros(b, most, n, device=x.device, dtype=x.dtype).scatter_(1, line[:, None].long(), mask[:, None].to(x.dtype))
+        size = on.sum(2, keepdim=True)
+        tok = on @ x / size.clamp(min=1)
+        geo = on @ boxes.to(x.dtype) / size.clamp(min=1)
+        scale = body.to(x.dtype).reshape(b, 1, 1).clamp(min=1)
+        geo = (geo - geo[:, :1, :]) / (20 * scale)
+        tok = self.lenc(tok + self.lpos(geo), src_key_padding_mask=size[..., 0] <= 0)
+        a, c = tok[:, :-1], tok[:, 1:]
+        return self.lnext(torch.cat([a + c, a * c, (a - c).abs()], -1))[..., 0]
 
     def attend(self, enc, x, bias, mask):
         n = x.shape[1]
@@ -333,15 +403,14 @@ class TableNet(nn.Module):
         x = self.inp(feats)
         if self.text:
             x = x + self.words(torch.cat([e(ids[..., k]) for k, e in enumerate(self.word)], -1))
-        n = x.shape[1]
         pf = pair_features(boxes, line, body, v, h)
         x = self.attend(self.enc, x, self.place(pf), mask) if self.near else self.enc(x, src_key_padding_mask=~mask)
-        a, c = x[:, :, None], x[:, None, :]
-        logits = self.pair(torch.cat([(a + c).expand(-1, n, n, -1), a * c, (a - c).abs(), pf], -1))
+        logits = over_pairs(self.pair, x, pf)
         if self.refine:
             x = self.attend(self.enc2, x, self.bias(torch.cat([logits, pf], -1)), mask)
-            a, c = x[:, :, None], x[:, None, :]
-            logits = logits + self.pair2(torch.cat([(a + c).expand(-1, n, n, -1), a * c, (a - c).abs(), pf, torch.sigmoid(logits)], -1))
+            logits = logits + over_pairs(self.pair2, x, pf, torch.sigmoid(logits))
+        if self.lines:
+            self.line_logits = self.line_rows(x, boxes, line, body, mask)
         return logits, self.member(x)[..., 0], self.head(x)[..., 0]
 
 
@@ -491,7 +560,9 @@ def decode(probs: np.ndarray, boxes: np.ndarray, head: np.ndarray, line_of: np.n
             if under:
                 cols[k] = (min(under), max(under) + 1)
     place = [(r0, r1, c0, c1) for (r0, r1), (c0, c1) in zip(rows, cols)]
-    return cells, part_rows(place, np.array([[*boxes[g, :2].min(0), *boxes[g, 2:].max(0)] for g in cells])), is_head
+    spots = np.array([[*boxes[g, :2].min(0), *boxes[g, 2:].max(0)] for g in cells])
+    place = part_rows(place, spots)
+    return cells, part_columns(place, spots), is_head
 
 
 def inputs(lines: list[Line], across: list, down: list, body: float):
@@ -515,7 +586,26 @@ def guess(nets: list[TableNet], feats, boxes, line_of, body, v, h, looks, steps,
     own = [o for o, net in zip(out, nets) if net.config.get("own")] or out
     member = np.mean([torch.sigmoid(o[1])[0].numpy() for o in (own if OWN_MEMBER else out)], 0)
     head = np.mean([torch.sigmoid(o[2])[0].numpy() for o in (own if OWN_HEAD else out)], 0)
+    heads = [torch.sigmoid(net.line_logits)[0].numpy() for net in nets if getattr(net, "lines", 0)]
+    if heads and ROW_LINES:
+        probs = probs.copy()
+        probs[:, :, 1] = row_lines(probs[:, :, 1], np.mean(heads, 0), np.asarray(line_of))
     return probs, member, head
+
+
+def row_lines(row: np.ndarray, nxt: np.ndarray, line_of: np.ndarray) -> np.ndarray:
+    """Same-row chances of pieces on two different lines up to ROW_REACH apart, mixed with the line head's: lines i and j are one row when
+    every line between them goes on the row of the one above (the product of the line-and-next chances)."""
+    most = len(nxt) + 1
+    same = np.eye(most)
+    for i in range(most):
+        p = 1.0
+        for j in range(i + 1, min(most, i + ROW_REACH + 1)):
+            p *= float(nxt[j - 1])
+            same[i, j] = same[j, i] = p
+    li = np.clip(line_of, 0, most - 1)
+    near = (li[:, None] != li[None, :]) & (np.abs(li[:, None] - li[None, :]) <= ROW_REACH)
+    return np.where(near, (1 - ROW_LINES) * row + ROW_LINES * same[li][:, li], row)
 
 
 def own_lines(own: np.ndarray, member: np.ndarray, line_of: np.ndarray, areas: np.ndarray | None = None, trust: float = 0.0) -> list[list[int]]:
@@ -682,21 +772,25 @@ def structure(nets: list[TableNet], lines: list[Line], across: list, down: list,
     if n_rows < 2 or n_cols < 2:
         return None
     grid = [[""] * n_cols for _ in range(n_rows)]
-    spans, taken, held = {}, set(), {}
+    spans, taken, held = {}, {}, {}
     for g, (r0, r1, c0, c1) in sorted(zip(cells, place), key=lambda x: (x[1][0], x[1][2])):
         if (r0, c0) in taken:
-            r0 = next((r for r in range(r0, r1) if (r, c0) not in taken), None)
-            if r0 is None:
-                continue
+            r0 = next((r for r in range(r0, r1) if (r, c0) not in taken), r0)
         members = as_read([keep[i] for i in g], boxes)
         text = " ".join(" ".join(w.text for w in ps[i]) for i in members)
-        grid[r0][c0] = f"{grid[r0][c0]} {text}".strip()
         a, b, c, d = (float(f(boxes[members, k])) for k, f in enumerate((np.min, np.min, np.max, np.max)))
         dx, dy = -slope * ((b + d) / 2 - y0), slope * ((a + c) / 2 - x0)
-        held[(r0, c0)] = (a + dx, b + dy, c + dx, d + dy)
+        spot = (a + dx, b + dy, c + dx, d + dy)
+        if (r0, c0) in taken:  # no place left: its text joins the cell that has the place
+            (r, c), other = taken[(r0, c0)], held[taken[(r0, c0)]]
+            grid[r][c] = f"{text} {grid[r][c]}" if spot[2] <= other[0] else f"{grid[r][c]} {text}"
+            held[(r, c)] = (min(spot[0], other[0]), min(spot[1], other[1]), max(spot[2], other[2]), max(spot[3], other[3]))
+            continue
+        grid[r0][c0] = f"{grid[r0][c0]} {text}".strip()
+        held[(r0, c0)] = spot
         for r in range(r0, r1):
             for c in range(c0, c1):
-                taken.add((r, c))
+                taken[(r, c)] = (r0, c0)
         if r1 - r0 > 1 or c1 - c0 > 1:
             spans[(r0, c0)] = (r1 - r0, c1 - c0)
     spans |= {at: (high, 1) for at, high in blank.items() if at not in taken}
