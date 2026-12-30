@@ -190,7 +190,8 @@ def pale(gray: np.ndarray, body: float, found: list[tuple[float, float, float]],
         if any(abs(y - at) <= 0.3 * body and s <= x0 + 0.5 * body and e >= x1 - 0.5 * body for at, s, e in found):
             continue
         r = max(range(max(0, int(y) - 1), min(len(gray), int(y) + 3)), key=lambda r: contrast[r, x0:x1].mean())
-        around, line = beside[r, x0:x1], averaged(gray[max(0, r - 1):r + 2], 5)[:, x0:x1].min(axis=0)
+        left = max(0, x0 - 2)  # the mean of 5 pixels reaches 2 beyond the line
+        around, line = beside[r, x0:x1], averaged(gray[max(0, r - 1):r + 2, left:x1 + 2], 5)[:, x0 - left:x1 - left].min(axis=0)
         clear = around >= np.percentile(around, 75) - PALE_CLEAR
         least = 0.5 * float(contrast[r, x0:x1][clear].mean())
         if clear.mean() >= PALE_OPEN and float((around - line > least)[clear].mean()) >= PALE_EVEN:

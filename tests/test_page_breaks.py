@@ -1,6 +1,9 @@
+from dataclasses import replace
+
 from samocr.html import Block, document
-from samocr.page_breaks import letterheads, longer, mended
+from samocr.page_breaks import letterheads, longer, mended, page_ends, repeated
 from samocr.pipeline import Line
+from samocr.seams import Over, Taken
 
 
 def table(cells, y0, y1, columns=None, header=False, spans=None):
@@ -148,6 +151,58 @@ def test_a_statement_goes_on_under_its_bank_and_account_line():
     assert [b.kind for b in mended([upper, other])[0][1]] == ["p", "table"]
 
 
+def test_lines_at_the_ends_of_two_pages_are_the_pages_own():
+    """A page number that goes up by one and a note under both pages were taken for text: the table still goes on over them."""
+    first = table([["Item", "Cost"], ["Paper", "12"], ["Ink", "30"]], 900, 1500, header=True)
+    second = table([["Pens", "8"], ["Glue", "4"]], 160, 260)
+    note = "Taken from the yearly report of the office, which may not be copied."
+    upper = [text("Table of contents", 40), text("Costs of the office.", 700), first, text("F-53", 1650), text(note, 2000)]
+    lower = [text("Table of contents", 40), second, text("All prices in dollars.", 300), text("F-54", 1650), text(note, 2000)]
+    pages, on = mended([upper, lower])
+    assert [b.kind for b in pages[0]] == ["head", "p", "table", "foot", "foot"] and [b.kind for b in pages[1]] == ["head", "p", "foot", "foot"]
+    assert pages[0][2].cells[-1] == ["Glue", "4"] and upper[0].kind == lower[-1].kind == "p"
+
+
+def test_a_table_goes_on_past_the_letterheads_picture():
+    first = table([["Item", "Cost"], ["Paper", "12"], ["Ink", "30"]], 900, 1500, header=True)
+    second = table([["Pens", "8"], ["Glue", "4"]], 400, 500)
+    picture = lambda y0, y1, caption="": Block("figure", box=(100, y0, 400, y1), caption=caption)
+    joins = lambda x: len(mended([[first], [x, second]])[0][0][0].cells) == 5
+    assert joins(picture(40, 200)) and not joins(picture(40, 390)) and not joins(picture(40, 200, "Figure 1. The shop"))
+    third = [picture(40, 200), text("Page 3", 220), table([["Tape", "2"]], 400, 440), text("All prices in dollars.", 700)]
+    pages, on = mended([[first], [picture(40, 200), text("Page 2", 220), replace(second, box=(100, 400, 900, 1500))], third])
+    assert len(pages[0][0].cells) == 6 and [[b.kind for b in page] for page in pages[1:]] == [["figure", "head"], ["figure", "head", "p"]]
+
+
+def test_only_the_same_words_at_the_pages_ends_are_the_pages_own():
+    body = lambda y: text(f"Words of the page from {y} on", y)
+    ends = lambda a, b, y=40, kind="p": len(page_ends([text(a, 40, kind), body(400)], [text(b, y), body(500)]))
+    assert ends("Report of May", "Report of May") == ends("Page 9 of 20", "Page 10 of 20") == ends("12", "13") == ends("12", "14") == 2
+    assert not any(ends(a, b) for a, b in (("Report of May", "Letter from Rome"), ("12", "12"), ("12", "17"), ("Item 1 of 12", "Item 2 of 13")))
+    assert not ends("Report of May", "Report of May", y=90) and ends("Report of May", "Report of May", kind="h") == 1
+    assert ends("Report of May", "Report of May", kind="head") == 1
+    over = lambda n: [text("Exhibit", 40), table([["Paper", n], ["Ink", "30"]], 80, 200)]
+    assert not page_ends(over("1"), over("2"))
+    parts = [Line("Harbor Savings", (100, 40, 400, 70), 1.0), Line("Page 3 of 9", (700, 40, 900, 70), 1.0)]
+    row, two = Block("row", parts, (100, 40, 900, 70), "Harbor Savings Page 3 of 9"), [text("Harbor Savings", 40), text("Page 4 of 9", 40)]
+    assert list(page_ends([row, body(400)], [*two, body(500)]).values()) == ["head"] * 3  # one line, in other pieces on the next page
+    inside = [text("Dear all", 40), text("Report of May", 90), body(400)]
+    assert not page_ends(inside, [text("To whom it concerns", 40), text("Report of May", 90), body(500)])
+
+
+def test_what_was_seen_over_the_break_holds_where_the_rules_join_nothing():
+    """The lower page's table starts under two lines of the upper page and other columns were read there, so that only the look joins it."""
+    first = table([["Item", "Cost"], ["Paper", "12"], ["Ink", "30"]], 900, 1500, header=True)
+    second = table([["Pens", "8"], ["Glue", "4"]], 160, 260, columns=[(100, 700), (720, 880)])
+    head = "Harbor Savings Bank Account no. 4485120036"
+    upper, lower = [text(head, 100), first], [text(head, 60), second]
+    whole = table([["Item", "Cost"], ["Paper", "12"], ["Ink", "30"], ["Pens", "8"], ["Glue", "4"]], 900, 1500, header=True)
+    look = Over(whole, Taken([(first, [])]), Taken([(lower[0], [lower[0]]), (second, [])]))
+    assert longer(first, first, second) is None
+    pages, on = mended([upper, lower], None, [None, look])
+    assert pages[0][-1].cells == whole.cells and [b.text for b in pages[1]] == [head]
+
+
 def test_dated_rows_go_on_in_the_first_pages_columns():
     """Page 2 of a statement read with other columns (words of one cell split apart) and its heading read again still goes on."""
     rows = [["Date", "Details", "Amount"], ["01/03", "Rent", "1,250.00"], ["02/03", "Fees", "12.00"], ["03/03", "Shop", "40.10"]]
@@ -169,3 +224,34 @@ def test_a_reading_across_the_break_that_glues_rows_together_is_left():
     glued = table([["Aggregator GameRankings", "Score", ""], ["", "GameCube 81.03%", "Wii 68.19%"], ["Metacritic", "80/100", "65/100"]], 900, 1500)
     whole = table([["Aggregator", "Score", ""], ["", "GameCube", "Wii"], ["GameRankings", "81.03%", "68.19%"]], 900, 1500)
     assert mixed(glued, upper, lower) and not mixed(whole, upper, lower)
+
+
+FILED = "Incorporated herein by reference to Exhibit {} of the Corporation's Annual Report on Form 10-K for the year"
+
+
+def test_entries_of_a_list_that_goes_on_are_not_taken_for_a_repeated_heading():
+    """An exhibit list has no heading row; its entries share most of their letters, and every one of them has to stay."""
+    entry = lambda number, name: [number, name, FILED.format(number)]
+    first = table([entry("10.23", "Amendment Agreement"), entry("10.24", "Agreement with respect to shares")], 900, 1500, header=True)
+    second = table([entry("10.25", "Agreement with respect to notes"), entry("10.26", "Preferred Interest Amendment"), entry("10.27", "Form of Letter")], 100, 400, header=True)
+    pages, on = mended([[text("Exhibits of the company.", 700), first], [second, text("Signed by the officers.", 600)]])
+    rows = [row[0] for page in pages for b in page if b.kind == "table" for row in b.cells]
+    assert rows == ["10.23", "10.24", "10.25", "10.26", "10.27"]
+
+
+def test_a_heading_with_another_year_is_not_a_repeated_heading():
+    this, last = ["", "March 31, 2008", "June 30, 2008"], ["", "March 31, 2007", "June 30, 2007"]
+    assert repeated(this, list(this)) and not repeated(this, last)
+    assert repeated(["Item", "Cost (in thousands)"], ["Item", "Cost (in thousand)"])
+    assert repeated(["", "Year Ended December 31, 2008"], ["", "Year Ended", "December 31, 2008"])
+    assert not repeated(["A", "Form of Agreement, filed herewith by the Company"], ["B", "Form of Agreement, filed herewith by the Company"])
+
+
+def test_a_heading_with_one_letter_misread_on_the_next_page_is_a_repeated_heading():
+    first = ["Date", "Description", "Debit (\u20ac)", "Paid \u00cen (\u20ac)", "Balance (\u20ac)"]
+    again = ["Date", "Description", "Debit (\u20ac)", "Paid In (\u20ac)", "Balance (E)"]
+    assert repeated(first, again)
+    assert not repeated(["A", "Form of Agreement, filed herewith"], ["B", "Form of Agreement, filed herewith"])
+    from samocr.page_breaks import misread
+    assert misread("Paid In", "Paid \u00cen") and not misread("Lease", "Loan") and not misread("Debit", "Credit") and not misread("Q1", "Q2")
+

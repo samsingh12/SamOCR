@@ -30,8 +30,10 @@ from samocr.roles import NAMES, Roles, own_tables, share, shares
 from samocr.seams import Over, Side, look_over
 from samocr.table_marks import only_dots, regions, with_dashes
 from samocr.table_text import decimal_points, ink_dashes
-from samocr.table_heads import head_count, join_heads, lone_titles, reach_down, stub_down, thin_label_column, units_rows
-from samocr.table_net import grid_look, load as load_tables, second_look, section_chances, structure, table_lines, tables_among
+from samocr.number_columns import split_figures, stray_columns, tight_figures
+from samocr.table_heads import body_unspan, heading_gaps, label_rows, tidy_body, head_count, join_heads, lone_titles, reach_down, stub_down, thin_label_column, units_rows
+from samocr.table_net import grid_look, load as load_tables, second_look, section_chances, structure, table_lines, tables_among, visual_lines
+from samocr.typewriter import BLANK, typed
 from samocr.way_up import laid_line, lies
 
 BULLETED = re.compile(r"[•▪◦●○■►▸‣⁃∙]\s*\w")
@@ -66,6 +68,13 @@ LINE_NUMBERS = 1  # (2026-12-28) the numbers that count the lines of a draft, a 
 SPACED_TABLES = 1  # (2026-12-27) a table whose amounts have spaces for thousands keeps its 5s and 8s: "5 934.82" is five thousand
 MOVE_DOLLARS = True
 UNITS_ROWS = True
+BODY_UNSPAN = 3
+NUMBER_COLUMNS = False
+STRAY_COLUMNS = True
+HEADING_GAPS = 1
+LABEL_ROWS = 1
+TIDY_BODY = 1
+TIGHT_FIGURES = 1
 THIN_LABELS = True
 DECIMAL_POINTS = True
 INK_DASHES = True
@@ -104,8 +113,10 @@ PICTURE_CORE, PICTURE_CORE_CELLS, PICTURE_SEEN, PICTURE_LEAST = 0.95, 6, 0.8, 0.
 PAPER_DARKER = (45, 20)  # on grey paper ink is darker than the empty page by this much: a mark, a tinted ground
 STREAK_TEXT, STREAK_LINES, STREAK_RANGE, STREAK_SHARE = 1, 3, 12, 0.03  # (2026-12-27) text lines (this many) on paper with grey
 # streaks down it are no picture: streaks that differ by this much over the box, ground even but for this share once they are taken off
+STREAK_INK = 90  # a column this much darker than the box's others is a drawn line (with a soft edge beside it), not a streak
 PAGE_COLUMNS: list = [None, None]
 CHART_AREA = 0.03
+SIDE_TABLE, SIDE_ROWS = 0.7, (3, 0.4)  # a drawn table without its outer line: its share in the page finder's table; rows of text beside it, and as a share of its own
 LABEL_REACH = 2.5
 TABLE_NET_MEMBER = 0.5
 SECTION_ROW = 0.95
@@ -113,7 +124,7 @@ TABLE_NET_EMPTY = 0.1
 TABLES_FILE = "tables.pt"
 GRID_UNSURE = 0.3
 GRID_UNSURE_ROWS = 2
-GRID_PICTURE = 0.5
+GRID_PICTURE = 0.95  # on 2,155 pages the page finder gave 36 charts with grid lines 0.96 or more, blank forms 0.63 to 0.95
 GRID_FILLED = 0.5
 TABLE_ROWS = 3
 AREA_TABLE = 0.5
@@ -718,10 +729,17 @@ def numbered(rows: list[list[Line]], cols: list[list[float]]) -> bool:
     return len(cols) == 2 and sum(bool(CLAUSE_NUMBER.fullmatch(t)) for t in first) >= 0.6 * len(first)
 
 
+def seen_tables(rows: list[list[Line]], found: dict[int, tuple[int, list[list[float]]]], chances: np.ndarray,
+                height: int, width: int) -> dict[int, tuple[int, list[list[float]]]]:
+    """The tables found by their rows or their rules that the page finder also sees as tables."""
+    table = lambda run: share(chances, span([line for row in run for line in row]), height, width, "table")
+    return {i: (j, cols) for i, (j, cols) in found.items() if table(rows[i:j]) >= ROLE_KEEP_TABLE}
+
+
 def role_tables(rows: list[list[Line]], found: dict[int, tuple[int, list[list[float]]]], chances: np.ndarray,
                 height: int, width: int) -> dict[int, tuple[int, list[list[float]]]]:
     table = lambda run: share(chances, span([line for row in run for line in row]), height, width, "table")
-    kept = {i: (j, cols) for i, (j, cols) in found.items() if table(rows[i:j]) >= ROLE_KEEP_TABLE}
+    kept = seen_tables(rows, found, chances, height, width)
     taken = {k for i, (j, _) in kept.items() for k in range(i, j)}
     i = 0
     while i < len(rows):
@@ -812,7 +830,7 @@ def pieces(line: Line, gap: float) -> list[Line]:
         return [line]
     parts, start = [], 0
     for i in range(1, len(words)):
-        if words[i].box[0] - words[i - 1].box[2] > gap * tall(line):
+        if words[i].box[0] - words[i - 1].box[2] > max(gap * tall(line), BLANK.get()):
             parts.append(words[start:i])
             start = i
     parts.append(words[start:])
@@ -1094,14 +1112,18 @@ def page_columns(gray: np.ndarray) -> np.ndarray:
 
 def streaky_even(gray: np.ndarray, box: Box, part: np.ndarray) -> bool:
     """Whether the ground of a box on paper with grey streaks down it is even once the page's own streaks are taken off (and then the shade
-    of each row, for tinted rows): streaks run the whole height of the page, the bars of a chart do not. Off on pages without streaks."""
+    of each row, for tinted rows): streaks run the whole height of the page, the bars of a chart do not. Off on pages without streaks: a
+    line as dark as ink, as the side of a chart over a table, is none."""
     seen = ~np.isnan(part)
     if seen.sum() < 64:
         return False
     edge = max(4, int(0.04 * min(box[2] - box[0], box[3] - box[1])))
     x0 = max(0, int(box[0] + edge))
     cols = page_columns(gray)[x0:x0 + part.shape[1]]
-    if len(cols) != part.shape[1] or np.ptp(cols) < STREAK_RANGE:
+    if len(cols) != part.shape[1]:
+        return False
+    paper = cols[np.convolve(cols < np.median(cols) - STREAK_INK, np.ones(7), "same") < 1]
+    if not paper.size or np.ptp(paper) < STREAK_RANGE:
         return False
     flat = part - cols[None] + float(np.median(cols))
 
@@ -1494,6 +1516,23 @@ def layout(image: Image.Image | np.ndarray, lines: list[Line], words: dict | Non
     return blocks
 
 
+def with_open_side(grid: Grid, lines: list[Line], marks: list[Box], body: float) -> Grid:
+    """The grid with one more column at a side whose drawn line was not found: text stands there beside a good part of the grid's own lines
+    of text, within the table as the page finder sees it (`marks`)."""
+    top, bottom, across = grid.ys[0], grid.ys[-1], lambda line: (line.box[0] + line.box[2]) / 2
+    for mark in marks:
+        if overlap(grid.box, mark) < SIDE_TABLE * area_of(grid.box):
+            continue
+        level = [line for line in lines if top < (line.box[1] + line.box[3]) / 2 < bottom and mark[0] - body < across(line) < mark[2] + body]
+        rows = visual_lines([line for line in level if grid.xs[0] <= across(line) <= grid.xs[-1]])
+        for own in ([line for line in level if across(line) < grid.xs[0]], [line for line in level if across(line) > grid.xs[-1]]):
+            if len(visual_lines(own)) >= max(SIDE_ROWS[0], SIDE_ROWS[1] * len(rows)):
+                left, _, right, _ = span(own)
+                xs = [left - 0.3 * body, *grid.xs] if left < grid.xs[0] else [*grid.xs, right + 0.3 * body]
+                grid = replace(grid, xs=xs, box=(min(xs[0], grid.box[0]), grid.box[1], max(xs[-1], grid.box[2]), grid.box[3]))
+    return grid
+
+
 def through_edges(lines: list[Line], xs: list[float], ys: list[float], body: float) -> set[tuple[int, int]]:
     """The cells (row, column) out of which a line of text runs on into the next column with no more than a word's space."""
     found = set()
@@ -1539,8 +1578,14 @@ def as_one_table(areas: list[list[list[Line]]], lines: list[Line], boxes: list[B
     return [area for area in areas if area] + ([table_lines(mine)] if mine else [])
 
 
-def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Line], words: dict | None = None, roles: Roles | None = None,
-                 nets: list | None = None, line_nets: list | None = None, one_table: list[Box] | None = None) -> list[Block]:
+def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Line], *more) -> list[Block]:
+    """The blocks of a level page (`page_blocks`); on a typewritten one, words with one blank between them stay together."""
+    with typed(lines):
+        return page_blocks(cut_out, gray, lines, *more)
+
+
+def page_blocks(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Line], words: dict | None = None, roles: Roles | None = None,
+                nets: list | None = None, line_nets: list | None = None, one_table: list[Box] | None = None) -> list[Block]:
     """The blocks of a level page; `one_table`: the boxes of lines known to make one table."""
     height, width = gray.shape
     lines = in_order([line for line in lines if line.text.strip()], width)
@@ -1559,13 +1604,14 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
     lines = unbroken(lines)
     known = Known(line_nets, gray, lines, chances) if line_nets and chances is not None and lines else None
     ruled: list[Block] = []
+    tabled = [box for box in marks if share(chances, box, height, width, "table") >= share(chances, box, height, width, "picture")]
     candidates = grids(gray, body, [w.box for line in lines for w in (line.words or [line])], drawn)
     for grid in candidates:
         if any(overlap(grid.box, t.box) > 0.5 * area_of(grid.box) for t in ruled):
             continue
-        if any(inside_share(grid.box, box) > 0.8 and area_of(grid.box) < GRID_PART * area_of(box) for box in marks):
+        if any(inside_share(grid.box, box) > 0.8 and area_of(grid.box) < GRID_PART * area_of(box) for box in tabled):
             continue
-        grid = grid if grid.faint else with_bands(grid, lines, body)
+        grid = with_open_side(grid if grid.faint else with_bands(grid, lines, body), lines, marks, body)
         whole = any(not g.faint and overlap(g.box, grid.box) > FIRM_WHOLE * area_of(grid.box) for g in candidates)
         most = FAINT_APART if whole else FAINT_PIECES
         inner = [line for line in lines if grid_inside(line, (grid.xs[0], grid.ys[0], grid.xs[-1], grid.ys[-1]))]
@@ -1645,7 +1691,8 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
         found = tables(rows, body)
         if chances is not None:
             found = area_tables(rows, area, role_tables(rows, found, chances, height, width))
-        return found | rule_bands(rows, drawn[0], body, found)
+        ruled = rule_bands(rows, drawn[0], body, found)
+        return found | (ruled if chances is None else seen_tables(rows, ruled, chances, height, width))
 
     rows = tidy(rows_of(lines), {})
     found = look(rows, {})
@@ -1713,6 +1760,10 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
                 table.header = heads
             if SIGN_CELLS and table.cells:
                 table.cells, table.spans, boxes = joined_signs(table.cells, table.spans, boxes, int(table.header))
+            if NUMBER_COLUMNS and table.cells:
+                table.cells, table.spans, boxes = split_figures(table.cells, table.spans, boxes, heads if made is not None else head_count(table.cells))
+            if STRAY_COLUMNS and table.cells:
+                table.cells, table.spans, boxes = stray_columns(table.cells, table.spans, boxes)
             table.columns = column_sides(boxes, table.spans, len(table.cells[0]) if table.cells else 0)
             table.cells = moved_dollars(with_dollars(table.cells)) if MOVE_DOLLARS else with_dollars(table.cells)
             if INK_DASHES:
@@ -1730,6 +1781,16 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
                     one, two = table.columns[0], table.columns[1]
                     both_sides = (min(one[0], two[0]), max(one[1], two[1])) if one and two else one or two
                     table.columns = [both_sides] + table.columns[2:]
+            if BODY_UNSPAN and table.cells:
+                table.spans = body_unspan(table.cells, table.spans, heads if made is not None else head_count(table.cells), BODY_UNSPAN == 2, BODY_UNSPAN == 3)
+            if HEADING_GAPS and table.cells:
+                table.cells, table.spans = heading_gaps(table.cells, table.spans, heads if made is not None else head_count(table.cells))
+            if TIDY_BODY and table.cells:
+                table.cells, table.spans = tidy_body(table.cells, table.spans, heads if made is not None else head_count(table.cells))
+            if LABEL_ROWS and table.cells:
+                table.spans = label_rows(table.cells, table.spans, heads if made is not None else head_count(table.cells))
+            if TIGHT_FIGURES and table.cells:
+                table.cells = tight_figures(table.cells)
             blocks.append(table)
             k = end
             continue
@@ -1780,27 +1841,30 @@ def level_layout(cut_out: Callable[[Box], str], gray: np.ndarray, lines: list[Li
         at = next((i for i, b in enumerate(blocks) if b.kind not in ("head", "foot") and b.box[1] >= f.box[1]
                    and across(b.box, f.box) > 0), len(blocks))
         blocks.insert(at, f)
-    for i, b in enumerate(blocks):
+    flow = [b for b in blocks if b.kind not in ("head", "foot")]  # the last table of a page stands behind the page's foot in the list
+    for i, b in enumerate(flow):
         if b.kind != "caption":
             continue
         kind = "table" if b.text[:5].lower() == "table" else "figure"
         between = []
-        while i - len(between) - 1 >= 0 and len(between) < 2 and blocks[i - len(between) - 1].kind == "p" and len(blocks[i - len(between) - 1].text.split()) <= 5:
+        while i - len(between) - 1 >= 0 and len(between) < 2 and flow[i - len(between) - 1].kind == "p" and len(flow[i - len(between) - 1].text.split()) <= 5:
             between.append(i - len(between) - 1)
         options = [(i - len(between) - 1, between), (i + 1, [])] if between else [(i - 1, []), (i + 1, [])]
         for at, inner in options:
-            if not (0 <= at < len(blocks)) or blocks[at].kind != kind or blocks[at].caption or across(blocks[at].box, b.box) <= 0:
+            if not (0 <= at < len(flow)) or flow[at].kind != kind or flow[at].caption or across(flow[at].box, b.box) <= 0:
                 continue
-            if max(blocks[at].box[1] - b.box[3], b.box[1] - blocks[at].box[3]) > CAPTION_GAP * body + sum(blocks[k].box[3] - blocks[k].box[1] for k in inner):
+            if max(flow[at].box[1] - b.box[3], b.box[1] - flow[at].box[3]) > CAPTION_GAP * body + sum(flow[k].box[3] - flow[k].box[1] for k in inner):
                 continue
-            blocks[at].caption, blocks[at].above, b.kind = b.text, b.box[1] < blocks[at].box[1], "gone"
+            flow[at].caption, flow[at].above, b.kind = b.text, b.box[1] < flow[at].box[1], "gone"
             for k in inner:
-                blocks[at].text = f"{blocks[at].text} {blocks[k].text}".strip()
-                blocks[k].kind = "gone"
+                flow[at].text = f"{flow[at].text} {flow[k].text}".strip()
+                flow[k].kind = "gone"
             break
         else:
             shown = beside(b, blocks, CAPTION_SIDE * body) if kind == "figure" else None
             over = next_picture(b, blocks, CAPTION_FAR * body) if kind == "figure" and shown is None else None
+            if over is None and shown is None:  # its table stands elsewhere in the list, or it names what we took for the other kind
+                over = next_picture(b, blocks, CAPTION_GAP * body, "table") or next_picture(b, blocks, CAPTION_GAP * body)
             if over is not None:
                 over.caption, over.above, b.kind = b.text, b.box[1] < over.box[1], "gone"
             elif shown is not None:
@@ -1863,10 +1927,10 @@ def side_captions(blocks: list[Block], pictures: list[Block], known: Known | Non
     return out
 
 
-def next_picture(caption: Block, blocks: list[Block], far: float) -> Block | None:
-    """The picture without a caption that stands nearest right over or under a caption, with no text between the two."""
+def next_picture(caption: Block, blocks: list[Block], far: float, kind: str = "figure") -> Block | None:
+    """The picture (or table) without a caption that stands nearest right over or under a caption, with no text between the two."""
     gap = lambda f: max(caption.box[1] - f.box[3], f.box[1] - caption.box[3])
-    free = [f for f in blocks if f.kind == "figure" and not f.caption and across(f.box, caption.box) > 0 and gap(f) <= far]
+    free = [f for f in blocks if f.kind == kind and not f.caption and across(f.box, caption.box) > 0 and gap(f) <= far]
     for f in sorted(free, key=gap):
         y0, y1 = min(f.box[3], caption.box[3]), max(f.box[1], caption.box[1])
         if not any(b is not f and b is not caption and b.kind not in ("gone", "head", "foot") and across(b.box, caption.box) > 0 and y0 < (b.box[1] + b.box[3]) / 2 < y1 for b in blocks):

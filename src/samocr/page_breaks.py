@@ -29,6 +29,10 @@ RUNNING_LINES, RUNNING_MOST, RUNNING_SHARE, RUNNING_WORDS = 1, 2, 0.8, 3  # (202
 # found there; or that say the table goes on ("continued"): they stand aside and the table joins the one above
 GOES_ON_LINE = re.compile(r"\b(?:continued|cont'?d\.?)\b|\(cont", re.I)
 TOKEN = re.compile(r"[a-z0-9]{2,}", re.I)
+LOGO_ENDS = 0.2, 0.95  # a picture above or below these shares of the page is a letterhead's: a table goes on past it
+PAGE_ENDS, ENDS_HIGH, ENDS_SIDEWAYS, ENDS_SHARE = 1, 5.0, 2.0, 0.85  # (2026-12-28) blocks at most this many line heights high that say the same at
+# the top or bottom of two pages that follow each other are the pages' own lines, not their text; their words stand so many line heights
+# further left or right at most, and at least this share of them must be on both pages
 LEDGERS, LEDGER_SHARE, LEDGER_ROWS, LEDGER_LEAD = 1, 0.6, 3, 3  # (2026-12-28) dated rows (a statement's) that a page break cut, where the
 # other rules could not join them: page 2's rows go into page 1's columns by where they stand; both tables this share of dated rows, at
 # least this many, page 2's table at most this many undated rows (heading rows read again) before its first dated one
@@ -64,17 +68,90 @@ def joined(lines: list[Line], words: dict | None = None) -> str:
     return out
 
 
+def rise(a: str, b: str) -> int | None:
+    """By how much the number in a word goes up from one page (`a`) to the next one (`b`): 0 when both say the same, None when they do not."""
+    x, y = ([int(n) for n in re.findall(r"\d{1,9}", text)] for text in (a, b))
+    steps = [m - n for n, m in zip(x, y) if m != n]
+    one, two = (re.sub(r"[\W\d_]+", "", text.lower()) for text in (a, b))
+    if len(x) != len(y) or len(steps) > 1 or one != two and not alike([one], [two]) or not one and not x and a.strip() != b.strip():
+        return None
+    return sum(steps) if not steps or steps[0] in (1, 2) else None
+
+
+def on_both(b: Block, others: list[Block], later: bool) -> list[Block] | None:
+    """The blocks of the page before (`later`) or after that say at the same place what `b` says, with at most one number that goes up by one,
+    or by two where only one side of each sheet is there; None when they do not. A lone number must go up."""
+    words, theirs = [w for line in b.lines for w in line.words or [line]], [(w, o) for o in others for line in o.lines for w in line.words or [line]]
+    tall, steps, found, held = min(line.box[3] - line.box[1] for line in b.lines), 0, [], 0
+    for w in words:
+        for o, block in theirs:
+            if max(abs(o.box[1] - w.box[1]), abs(o.box[3] - w.box[3])) > tall:
+                continue
+            step = rise(o.text, w.text) if later else rise(w.text, o.text)
+            aside = min(abs(o.box[k] - w.box[k]) for k in (0, 2))
+            if step is not None and (aside <= ENDS_SIDEWAYS * tall or step and len(words) == 1):
+                steps, held = steps + (step > 0), held + len(w.text)
+                found += [block] if not any(block is x for x in found) else []
+                break
+    said = sum(len(w.text) for w in words)
+    return found if held >= ENDS_SHARE * said and steps <= 1 and (steps or re.search(r"[^\W\d_]", b.text)) else None
+
+
+def page_ends(upper: list[Block], lower: list[Block]) -> dict[int, str]:
+    """The blocks, by their ids, at the top and bottom of two pages that follow each other that are the pages' running lines, though they were
+    taken for text: "head" or "foot". All that they say stands on the other page as well, and nothing but running lines between them and the
+    page's end; a line close to a table may be the table's heading and is left, and so is a heading that the other page has as one too."""
+    found: dict[int, str] = {}
+    running = lambda b: b.kind in ("head", "foot")
+    for kind, order in (("head", lambda b: b.box[1]), ("foot", lambda b: -b.box[3])):
+        for blocks, other in ((upper, lower), (lower, upper)):
+            others = [b for b in other if b.kind not in ("figure", "table") and b.lines]
+            for b in sorted((b for b in blocks if b.kind != "figure" and not running(b)), key=order):
+                if b.kind not in ("p", "row", "li", "caption", "h") or not b.lines or id(b) in found:
+                    break
+                twins = on_both(b, others, blocks is lower)
+                high = b.box[3] - b.box[1] > ENDS_HIGH * min(line.box[3] - line.box[1] for line in b.lines)
+                if not twins or high or b.kind == "h" and not all(running(x) for x in twins) or any(beside_table(b, t) for t in blocks):
+                    break
+                found[id(b)] = kind
+    return found
+
+
+def beside_table(b: Block, t: Block) -> bool:
+    """Whether a block stands right over or under a table."""
+    tall = min(line.box[3] - line.box[1] for line in b.lines)
+    return (t.kind == "table" and max(t.box[1] - b.box[3], b.box[1] - t.box[3]) <= LABEL_GAP * tall and min(b.box[2], t.box[2]) > max(b.box[0], t.box[0]))
+
+
+def logo(b: Block, low: float) -> bool:
+    """Whether a block is a picture without a caption at the very top or bottom of a page, `low` being where the pages' text ends."""
+    return b.kind == "figure" and not b.caption and (b.box[3] <= LOGO_ENDS[0] * low or b.box[1] >= LOGO_ENDS[1] * low)
+
+
+def without_ends(pages: list[list[Block]], looks: list[Over | None] | None = None) -> list[list[Block]]:
+    """The pages' blocks, with the running lines that only two pages together show marked as such, but for what a look over a page break
+    counted to a table."""
+    out = [list(blocks) for blocks in pages]
+    taken = {id(b) for look in looks or [] if look for side in (look.upper, look.lower) for b, _ in side.stays}
+    for k in range(1, len(pages)) if PAGE_ENDS else ():
+        ends = page_ends(pages[k - 1], pages[k])
+        for j in (k - 1, k) if ends else ():
+            out[j] = [replace(b, kind=ends[id(b)]) if id(b) in ends and id(b) not in taken else b for b in out[j]]
+    return out
+
+
 def mended(pages: list[list[Block]], words: dict | None = None, looks: list[Over | None] | None = None) -> tuple[list[list[Block]], set[int]]:
     """Each page's blocks, with what a page break cut in two whole on the page where it starts; and the numbers (from 0) of the
     pages whose text goes on from the page before. `looks` holds for each page what seams.look_over saw at the break before it (None:
     not looked at), which then says whether a table goes on."""
-    out = [list(blocks) for blocks in pages]
-    low = max((b.box[3] for blocks in pages for b in blocks if b.kind not in ("head", "foot")), default=0.0)
+    out = without_ends(pages, looks)
+    low = max((b.box[3] for blocks in out for b in blocks if b.kind not in ("head", "foot")), default=0.0)
     on: set[int] = set()
     into: dict[int, tuple[int, Block]] = {}
     open_ = None
+    text_of = lambda blocks: [b for b in blocks if b.kind not in ("head", "foot") and not logo(b, low)]
     for k, blocks in enumerate(out):
-        flow = [b for b in blocks if b.kind not in ("head", "foot")]
+        flow = text_of(blocks)
         if not flow:
             open_ = None
             continue
@@ -83,12 +160,13 @@ def mended(pages: list[list[Block]], words: dict | None = None, looks: list[Over
             aside = running_lines(flow, [b for b in out[open_[0]] if b.box[3] <= open_[1].box[1] + 1 and b.kind != "table"])
             after = flow[len(aside)] if aside and len(flow) > len(aside) else None
             same = after is not None and after.kind == "table" and columns_of(after) == columns_of(open_[1])
-            if aside and (look.table is None or same and any(b is x for b, _ in look.lower.stays for x in aside)):
+            if aside and (look.table is None or same and any(b is x for b, _ in look.lower.stays for x in aside)
+                          and longer(open_[1], open_[2], after)):
                 look = None  # the look at the break saw no table going on, or took the running lines into a table the rules can join
         seen = look is not None and look.table is not None and looked_together(out, pages, k, look, into)
         if seen:
             at, whole, last = seen
-            left = [b for b in out[k] if b.kind not in ("head", "foot")]
+            left = text_of(out[k])
             if not left or left[0] is not flow[0]:
                 on.add(k)
             flow = left
@@ -146,7 +224,7 @@ def without_heads_again(b: Block) -> Block:
     if not b.header or not b.cells or sum(bool(t.strip()) for t in b.cells[0]) < 3 or figures(b.cells[0]):
         return b
     covered = {r + i for (r, _), (h, _) in b.spans.items() for i in range(h)}
-    gone = [r for r in range(int(b.header), len(b.cells)) if r not in covered and alike(b.cells[r], b.cells[0]) and not figures(b.cells[r])]
+    gone = [r for r in range(int(b.header), len(b.cells)) if r not in covered and repeated(b.cells[0], b.cells[r]) and not figures(b.cells[r])]
     if not gone:
         return b
     shift = lambda r: r - sum(g < r for g in gone)
@@ -242,7 +320,8 @@ def running_lines(flow: list[Block], over: list[Block]) -> list[Block]:
         if b.kind == "table":
             break
         words = [w.lower() for w in TOKEN.findall(b.text or "")]
-        repeated = len(words) >= RUNNING_WORDS and sum(w in seen for w in words) >= RUNNING_SHARE * len(words)
+        repeated = len(words) >= RUNNING_WORDS and sum(w in seen for w in words) >= RUNNING_SHARE * len(words) \
+            or b.lines and on_both(b, [a for a in over if a.lines], True)
         if (len(aside) == RUNNING_MOST or b.kind not in ("p", "h", "head", "row") or len(b.lines) != 1 and b.kind != "row"
                 or not (repeated or GOES_ON_LINE.search(b.text or ""))):
             return []
@@ -584,6 +663,25 @@ def alike(x: list[str], y: list[str]) -> bool:
     return bool(one) and bool(two) and difflib.SequenceMatcher(None, one, two, autojunk=False).ratio() >= SAME_HEAD
 
 
+def repeated(x: list[str], y: list[str]) -> bool:
+    """Whether two rows are the same row printed twice. Entries of a list ("10.23 Amendment Agreement, incorporated herein by reference",
+    "10.24 Agreement with ...") share most of their letters, but not their numbers, nor every cell."""
+    if not alike(x, y) or re.findall(r"\d", "".join(x)) != re.findall(r"\d", "".join(y)):
+        return False
+    one, two = ([text for text in row if plain(text)] for row in (x, y))
+    return len(one) != len(two) or all(alike([a], [b]) or misread(a, b) for a, b in zip(one, two))
+
+
+def misread(a: str, b: str) -> bool:
+    """Whether two cells of four letters or more differ in one letter only, as a scan misreads it ("Paid In" read "Paid \u00ceN" on the
+    next page): a short cell falls under SAME_HEAD with one letter wrong, but entries of a list differ in more."""
+    one, two = plain(a), plain(b)
+    if min(len(one), len(two)) < 4:
+        return False
+    same = sum(m.size for m in difflib.SequenceMatcher(None, one, two, autojunk=False).get_matching_blocks())
+    return max(len(one), len(two)) - same <= 1
+
+
 def longer(start: Block, last: Block, first: Block) -> list[Block] | None:
     """The table `start`, whose last piece is `last`, with the piece `first` of the next page: one table, or two when the heading
     row repeated on the next page stands in the middle of `start`. None when `first` is another table."""
@@ -615,7 +713,7 @@ def longer(start: Block, last: Block, first: Block) -> list[Block] | None:
         sides = first.columns
     heads = 0
     for x, y in zip(a[:3], b[:3]):
-        if not alike(x, y):
+        if not repeated(x, y):
             break
         heads += 1
     if not heads and (one_cell(a[0]) and one_cell(b[0]) and not b[0][0].rstrip().endswith(":") or start.header and first.header and all(first.cells[0])

@@ -13,6 +13,7 @@ from torch import nn
 from samocr.pipeline import Line, Word
 from samocr.section_net import SECTION, load as load_section
 from samocr.table_head import shape_head, stub_rows
+from samocr.typewriter import BLANK
 
 PIECE_GAP = 0.8
 MAX_PIECES = 600
@@ -111,9 +112,12 @@ def table_lines(lines: list[Line]) -> list[list[Line]]:
 
 def pieces(lines: list[Line], down: list, body: float) -> tuple[list[list[Word]], list[int]]:
     """Runs of words along each visual line, cut at gaps wider than PIECE_GAP text heights, at drawn lines down and (LINE_CUTS)
-    where one reading line ends and the next begins: header cells of tight tables stand closer than PIECE_GAP."""
+    where one reading line ends and the next begins: header cells of tight tables stand closer than PIECE_GAP. On typewritten pages words
+    with one blank between them stay together, mostly also those of two reading lines."""
     out: list[list[Word]] = []
     line_of: list[int] = []
+    blank = BLANK.get()
+    gap = max(PIECE_GAP * body, blank)
     rows = [sorted(((w, k) for k, x in enumerate(row) for w in (x.words or [Word(x.text, x.box, x.confidence)])), key=lambda p: p[0].box[0])
             for row in visual_lines(lines)]
     for n, words in enumerate(rows):
@@ -123,7 +127,8 @@ def pieces(lines: list[Line], down: list, body: float) -> tuple[list[list[Word]]
             if run:
                 end, mid = run[-1].box[2], (w.box[1] + w.box[3]) / 2
                 ruled = any(end - 2 <= x <= w.box[0] + 2 and y0 <= mid <= y1 for x, y0, y1 in down)
-                if w.box[0] - end > PIECE_GAP * body or ruled or k != last or next_amount(run[-1], w, words[at + 1:at + 2], rows[max(0, n - NEAR_ROWS):n + NEAR_ROWS + 1], body):
+                goes_on = k == last or blank > 0 and w.box[0] - end <= blank and not two_cells(run[-1].text, w.text)
+                if w.box[0] - end > gap or ruled or not goes_on or next_amount(run[-1], w, words[at + 1:at + 2], rows[max(0, n - NEAR_ROWS):n + NEAR_ROWS + 1], body):
                     out.append(run)
                     line_of.append(n)
                     run = []
@@ -133,6 +138,12 @@ def pieces(lines: list[Line], down: list, body: float) -> tuple[list[list[Word]]
             out.append(run)
             line_of.append(n)
     return out, line_of
+
+
+def two_cells(left: str, right: str) -> bool:
+    """Whether words of two reading lines, one typed blank apart, are likelier two cells of a tight table: two figures, or two units in brackets."""
+    figure = lambda text: any(ch.isdigit() for ch in text) and not any(ch.isalpha() for ch in text) and text[0] != "("
+    return figure(left) and figure(right) or left.endswith(")") and right.startswith("(")
 
 
 def next_amount(left: Word, right: Word, then: list, rows: list, body: float) -> bool:

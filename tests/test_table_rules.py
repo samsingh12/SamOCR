@@ -201,6 +201,51 @@ def test_a_drawn_part_of_a_larger_table_is_no_table_of_its_own(monkeypatch):
     assert tables()[0] == 2
 
 
+def test_notes_between_rules_make_no_table_where_the_finder_sees_none():
+    words = "a sentence that runs over the whole width of the page and goes on"
+    lines = [line(words, 100, y, 700, row=k) for k, y in enumerate((100, 160, 220, 280, 340, 400))]
+    lines += [line(words, 100, 460, 380, row=6), line("page 12", 420, 460, 700, row=6), line("see", 100, 520, 200, row=7), line("page 14", 420, 520, 700, row=7)]
+    gray = np.full((800, 800), 250, np.uint8)
+    for y in (140, 200, 380, 560):
+        gray[y:y + 2, 100:700] = 0
+
+    def kinds(boxes: dict) -> list[str]:
+        class Finder:
+            def look(self, gray, boxes_):
+                return chances(800, 800, boxes), None
+        return [b.kind for b in layout.layout(gray, lines, roles=Finder())]
+
+    assert "table" not in kinds({})
+    assert "table" in kinds({"table": [(90, 145, 710, 555)]})
+
+
+def test_a_blank_form_is_a_table_where_the_page_finder_is_not_quite_sure_of_a_picture():
+    form = [line(text, x, y, x + 90, row=r) for text, x, y, r in (("Name of the firm", 120, 210, 0), ("Street and town", 320, 210, 0), ("Date signed", 520, 210, 0),
+                                                                  ("Telephone", 120, 310, 1))]  # the other boxes are still to be filled in
+    drawn = np.full((800, 800), 250, np.uint8)
+    for y in (180, 280, 380, 480):
+        drawn[y:y + 3, 100:703] = 0
+    for x in (100, 300, 500, 700):
+        drawn[180:483, x:x + 3] = 0
+
+    def kinds(sure: float, seen_table: float = 0.0) -> list[str]:
+        seen = chances(800, 800, {"picture": [(100, 180, 703, 483)]}) * 1.0
+        seen[NAMES.index("picture")] *= sure
+        edges = np.zeros((4, *seen.shape[1:]))
+        if seen_table:  # a few places tell of a table twice as high as the drawn one
+            ys, xs = np.mgrid[:seen.shape[1], :seen.shape[2]]
+            x, y = (xs + 0.5) / seen.shape[2], (ys + 0.5) / seen.shape[1]
+            seen[NAMES.index("table"), 20:46, 12:20] = seen_table
+            edges[:] = x - 100 / 800, y - 180 / 800, 703 / 800 - x, 790 / 800 - y
+
+        class Finder:
+            def look(self, gray, boxes):
+                return seen, edges
+        return [b.kind for b in layout.layout(drawn, form, roles=Finder())]
+
+    assert "table" in kinds(0.9) and "table" not in kinds(1.0) and "table" in kinds(0.9, seen_table=0.6)
+
+
 def test_the_middle_line_of_a_taller_cell_joins_its_row():
     cols = [[0, 60], [100, 260], [300, 340]]
     run = [[line("Asthma and", 100, 100, 220)], [line("A", 0, 111, 12), line("7", 300, 111, 312)], [line("bronchitis", 100, 122, 210)],
@@ -362,6 +407,16 @@ def test_text_on_streaky_paper_is_no_picture():
     assert not layout.only_text(gray.astype(np.uint8), box, lines)
 
 
+def test_a_line_down_the_page_is_no_streak_in_the_paper():
+    """A thinly drawn chart whose side goes on as a table's edge below stays a picture: a drawn line, soft at its edge, is no streak."""
+    gray = np.full((1000, 800), 255, np.uint8)
+    gray[100:800, 130:132], gray[100:800, 132] = 0, 180
+    for y, x in ((150, 700), (260, 300), (340, 500), (430, 700)):
+        gray[y:y + 2, 130:x] = 0
+    lines = [Line(text="Watts peak", box=(300, y, 420, y + 20), confidence=1.0, words=[]) for y in (170, 290, 370)]
+    assert not layout.only_text(gray, (100, 120, 720, 460), lines)
+
+
 def test_amounts_cut_by_a_column_go_back_together():
     """A currency word, DR or CR, or the first group of 7 866.83 that stands a word space from its amount goes back into its cell."""
     cells = [["Date", "Amount", "", "Balance", ""], ["01", "Rs.", "1,805.35", "304,229.30", "DR"], ["02", "7", "866.83", "12.00", "CR"]]
@@ -369,3 +424,66 @@ def test_amounts_cut_by_a_column_go_back_together():
     assert layout.joined_signs(cells, {}, dict(near), 1)[0] == [["Date", "Amount", "Balance"], ["01", "Rs. 1,805.35", "304,229.30 DR"], ["02", "7 866.83", "12.00 CR"]]
     far = {(r, k): (k * 300.0, 0.0, k * 300 + 90.0, 20.0) for r in range(3) for k in range(5)}
     assert layout.joined_signs(cells, {}, far, 1)[0] == cells
+
+
+def test_a_drawn_table_without_its_outer_line_keeps_that_column():
+    """Text beside the rows of a drawn table, inside the page finder's table, is one more column; a stray note is not."""
+    drawn = grid.Grid((300, 100, 700, 400), [100, 160, 400], [300, 500, 700], [], [])
+    lines = [Line(text, (x, 170 + 40 * k, x + 60, 195 + 40 * k), 1.0) for k in range(5) for x, text in ((320, "4.50"), (520, "160"))]
+    names = [Line("Plant manager", (90, 170 + 40 * k, 260, 195 + 40 * k), 1.0) for k in range(5)]
+    last = [Line("7.18", (720, 170 + 40 * k, 790, 195 + 40 * k), 1.0) for k in range(4)]
+    page = [(80, 95, 800, 405)]
+    left = layout.with_open_side(drawn, lines + names, page, 25.0)
+    assert len(left.xs) == 4 and left.xs[0] < 90 and left.xs[1:] == drawn.xs and left.box[0] == left.xs[0]
+    both = layout.with_open_side(drawn, lines + names + last, page, 25.0)
+    assert len(both.xs) == 5 and both.xs[-1] > 790
+    assert layout.with_open_side(drawn, lines + last[:2], page, 25.0) == drawn
+    assert layout.with_open_side(drawn, lines + last, [(300, 95, 705, 405)], 5.0) == drawn
+    assert layout.with_open_side(drawn, lines + last, [], 25.0) == drawn
+
+
+def test_a_body_label_does_not_span_the_total_row_below_it():
+    from samocr.table_heads import body_unspan
+    grid = [["", "2016", "2015"], ["Cumulative", "(79.2)", "(39.4)"], ["Pension", "(284.2)", "(275.2)"], ["", "$(363.2)", "$(313.4)"]]
+    assert body_unspan(grid, {(2, 0): (2, 1)}, 1) == {}
+    assert body_unspan(grid, {(2, 0): (2, 1)}, 1, last_only=True) == {}
+    assert body_unspan(grid, {(1, 0): (2, 1)}, 1, last_only=True) == {(1, 0): (2, 1)}
+    assert body_unspan(grid, {(0, 0): (2, 1)}, 1) == {(0, 0): (2, 1)}
+
+
+def test_a_label_over_rows_with_their_own_sub_labels_keeps_its_span():
+    from samocr.table_heads import body_unspan
+    grid = [["", "n", "%"], ["Age", "<50", "12 (34%)"], ["", "50 or more", "23 (66%)"]]
+    assert body_unspan(grid, {(1, 0): (2, 1)}, 1) == {(1, 0): (2, 1)}
+
+
+def test_plain_figure_tables_keep_their_spanning_labels_in_money_mode():
+    from samocr.table_heads import body_unspan
+    grid = [["Region", "Volume", "x"], ["Precentral", "352", "-35"], ["", "120", "10"]]
+    assert body_unspan(grid, {(1, 0): (2, 1)}, 1, money=True) == {(1, 0): (2, 1)}
+    grid = [["", "2016", "2015"], ["Pension", "(284.2)", "(275.2)"], ["", "$(363.2)", "$(313.4)"]]
+    assert body_unspan(grid, {(1, 0): (2, 1)}, 1, money=True) == {}
+
+
+def test_a_spanning_heading_takes_in_the_empty_cell_beside_it():
+    from samocr.table_heads import heading_gaps
+    grid = [["", "", "Year Ended December 31", ""], ["", "2011", "2010", "2009"], ["Sales", "5", "4", "3"]]
+    got, spans = heading_gaps(grid, {(0, 0): (2, 1), (0, 2): (1, 2)}, 2)
+    assert got[0][1] == "Year Ended December 31" and spans == {(0, 0): (2, 1), (0, 1): (1, 3)}
+    grid = [["", "Actual", "", "Required", ""], ["", "Amount", "Ratio", "Amount", "Ratio"]]
+    got, spans = heading_gaps(grid, {(0, 1): (1, 1), (0, 3): (1, 2)}, 2)
+    assert spans[0, 1] == (1, 1)
+
+
+def test_a_label_alone_in_its_row_spans_the_row():
+    from samocr.table_heads import label_rows
+    grid = [["", "2016", "2015"], ["Long-term debt", "", ""], ["Notes", "5", "4"]]
+    assert label_rows(grid, {}, 1) == {(1, 0): (1, 3)}
+    assert label_rows([["", "2016"], ["Debt", ""]], {}, 1) == {}
+
+
+def test_body_shapes_the_keys_never_have_are_tidied():
+    from samocr.table_heads import tidy_body
+    grid = [["", "2016", "2015", "2014"], ["Notes", "5", "4", "3"], ["", "", "", ""], ["Debt", "", "", ""], ["Loans", "7", "6", ""]]
+    got, spans = tidy_body(grid, {(1, 3): (2, 1), (3, 0): (1, 2)}, 1)
+    assert spans == {(2, 0): (1, 4)} and len(got) == 4 and got[3][0] == "Loans"

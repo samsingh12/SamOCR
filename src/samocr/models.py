@@ -8,7 +8,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-MODEL_VERSION = "models-v9"
+MODEL_VERSION = "models-v10"
 REPOSITORY = "samsingh12/SamOCR"
 FILES = ("detector.pt", "recognizer.pt", "char_counts.npz", "words.npz")
 

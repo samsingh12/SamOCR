@@ -187,6 +187,108 @@ def reach_down(grid: list[list[str]], spans: Spans, heads: int) -> Spans:
     return out
 
 
+
+BARE_FIGURE = re.compile(r"[(\-–—]?\s*[$€£¥]?\s*\(?\d[\d,.]*\)?\s*%?\)?|[-–—]+")
+
+MONEY = re.compile(r"\$|\(\s*\d[\d,.]*\s*\)|\d,\d{3}")
+
+
+def body_unspan(grid: list[list[str]], spans: Spans, heads: int, last_only: bool = False, money: bool = False) -> Spans:
+    """Body row labels of the first column that span rows holding figures stand in their own row only: annual-report keys leave the label
+    cell of a total or other figures row below a label empty (77 of the 4,965 training tables inexact for it, 34 keys span such a label).
+    Only where the rows below hold nothing but figures (articles span labels over rows with their own sub-labels). With last_only, only spans
+    that reach the table's last row; with money, only in tables that write amounts ("$", "1,234", "(56)"): articles span region labels over
+    rows of plain figures."""
+    if money and not any(MONEY.search(text) for row in grid[heads:] for text in row):
+        return spans
+    out = dict(spans)
+    for (r, c), (h, w) in spans.items():
+        if c or h < 2 or r < heads or not grid[r][0].strip():
+            continue
+        if last_only and r + h < len(grid):
+            continue
+        below = [text for row in grid[r + 1:r + h] for text in row[1:] if text.strip()]
+        if below and all(BARE_FIGURE.fullmatch(text.strip()) for text in below):
+            if w == 1:
+                del out[r, c]
+            else:
+                out[r, c] = (1, w)
+    return out
+
+
+def heading_gaps(grid: list[list[str]], spans: Spans, heads: int) -> tuple[list[list[str]], Spans]:
+    """A heading cell left empty beside a spanning heading, with a heading under it, is taken in by that heading ("Year Ended December 31"
+    over every year below it): 22 of the 4,965 training tables carry such a gap, the key none."""
+    grid = [list(row) for row in grid]
+    spans = dict(spans)
+    changed = True
+    while changed:
+        changed = False
+        hidden = {(r + i, c + j): (r, c) for (r, c), (h, w) in spans.items() for i in range(h) for j in range(w) if i or j}
+        for r in range(min(heads - 1, len(grid) - 1)):
+            for c in range(1, len(grid[r])):
+                if (r, c) in hidden or (r, c) in spans or grid[r][c].strip():
+                    continue
+                if (r + 1, c) in hidden or not grid[r + 1][c].strip():
+                    continue
+                left = hidden.get((r, c - 1), (r, c - 1))
+                h, w = spans.get(left, (1, 1))
+                if left[0] == r and w > 1 and h == 1 and left[1] + w == c and grid[r][left[1]].strip():
+                    spans[left] = (1, w + 1)
+                    changed = True
+                    break
+                h, w = spans.get((r, c + 1), (1, 1))
+                if c + 1 < len(grid[r]) and (r, c + 1) not in hidden and w > 1 and h == 1 and grid[r][c + 1].strip():
+                    del spans[r, c + 1]
+                    spans[r, c] = (1, w + 1)
+                    grid[r][c], grid[r][c + 1] = grid[r][c + 1], ""
+                    changed = True
+                    break
+            if changed:
+                break
+    return grid, spans
+
+
+def label_rows(grid: list[list[str]], spans: Spans, heads: int) -> Spans:
+    """A body row with text in its first cell only spans that cell across the row: the key does so in 3,344 such rows of the 4,965 training
+    tables and leaves label and empty cells in 16 (ours left 81, in 51 inexact tables). Tables of three columns or more."""
+    if not grid or len(grid[0]) < 3:
+        return spans
+    out = dict(spans)
+    hidden = {(r + i, c + j) for (r, c), (h, w) in spans.items() for i in range(h) for j in range(w) if i or j}
+    n = len(grid[0])
+    for r in range(heads, len(grid)):
+        if (r, 0) in hidden or (r, 0) in spans or not grid[r][0].strip():
+            continue
+        if all((r, c) not in hidden and (r, c) not in spans and not grid[r][c].strip() for c in range(1, n)):
+            out[r, 0] = (1, n)
+    return out
+
+
+def tidy_body(grid: list[list[str]], spans: Spans, heads: int) -> tuple[list[list[str]], Spans]:
+    """Shapes the training keys never have and our exact tables never show (4,891 tables): a body cell after the first column spanning
+    rows (13 of ours) stands in its own row; a label alone in its row spanning part of it (8) spans the row; a row with no text and no
+    span through it (8) is taken out."""
+    if not grid:
+        return grid, spans
+    n = len(grid[0])
+    out: Spans = {}
+    for (r, c), (h, w) in spans.items():
+        if r >= heads and c > 0 and h > 1:
+            h = 1
+        if r >= heads and c == 0 and 1 < w < n and grid[r][0].strip() and not any(text.strip() for text in grid[r][w:]):
+            w = n
+        if (h, w) != (1, 1):
+            out[r, c] = (h, w)
+    spans = out
+    through = {r + i for (r, c), (h, w) in spans.items() for i in range(h)} | {r for (r, c), (h, w) in spans.items() if w > 1}
+    blank = [r for r in range(heads, len(grid)) if r not in through and not any(text.strip() for text in grid[r]) and len(grid) > 2]
+    if not blank:
+        return grid, spans
+    keep = [r for r in range(len(grid)) if r not in blank]
+    new_row = {r: i for i, r in enumerate(keep)}
+    return [grid[r] for r in keep], {(new_row[r], c): v for (r, c), v in spans.items() if r in new_row}
+
 FIGURE = re.compile(r"^[(\-$€£¥]*\s*[\d.,]*\d[\d.,]*\s*%?\)?$")
 DOTS = re.compile(r"^[.…·_\-\s]+$")
 THIN_SHARE = 0.3

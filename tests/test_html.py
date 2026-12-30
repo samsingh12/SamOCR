@@ -305,6 +305,21 @@ def test_a_bullet_the_reader_left_out_is_seen_beside_specks():
     assert dotted(two, text, [text.box]) == ""
 
 
+def test_the_last_table_of_a_page_keeps_its_title_above_the_page_number():
+    gray = page(1000, 1400)
+    for y in (1100, 1150, 1200, 1250):
+        gray[y:y + 3, 100:900] = 40
+    for x in (100, 500, 897):
+        gray[1100:1253, x:x + 3] = 40
+    cells = [line(f"{name} {k}", x, 1112 + 50 * k, x + 120, row=10 + k) for k in range(3) for name, x in (("Region", 120), ("Sales", 520))]
+    text = [line("The plan of the second year was met in all regions but one.", 100, 200, 700, row=0), line("Table 2. Sales by region", 100, 1060, 330, row=5)]
+    out = to_html([(gray, [*text, *cells, line("17", 480, 1340, 510, row=20)])], words={"region": 1})
+    assert "<caption>Table 2. Sales by region</caption>" in out and "17</p>" in out.partition("</table>")[2]
+    speck, chart = line("8", 40, 1085, 52, h=12, row=6), line("Figure 2. Sales by region", 100, 1060, 330, row=5)
+    out = to_html([(gray, [text[0], chart, speck, *cells])], words={"region": 1})  # a speck in the margin; the drawn table is called a figure
+    assert "<caption>Figure 2. Sales by region</caption>" in out
+
+
 def test_a_picture_stops_where_the_caption_begins():
     assert without_edges((100, 100, 500, 400), [(150, 390, 450, 420)]) == (100, 100, 500, 390)
     assert without_edges((100, 100, 500, 400), [(150, 80, 450, 110)]) == (100, 110, 500, 400)

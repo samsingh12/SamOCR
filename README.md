@@ -66,7 +66,7 @@ The 100 validation receipts of [CORD v2](https://github.com/clovaai/cord), photo
 
 | CORD validation | light | standard | large |
 |---|---|---|---|
-| SamOCR 0.1.11 | **93.1** | **96.5** | **96.5** |
+| SamOCR 0.1.12 and 0.1.11 | **93.1** | **96.5** | **96.5** |
 | SamOCR 0.1.10 and 0.1.9 | 92.4 | 93.9 | 93.9 |
 | SamOCR 0.1.8 | 85.8 | 87.5 | 86.4 |
 
@@ -191,6 +191,7 @@ How the layout is found:
 - Table networks (`tables.pt`) decide which words share a cell, a row and a column and which cells span several. Drawn lines, pale lines and shaded cells help them, but a table does not need any. New in 0.1.8, another network looks at all the text of a table together and finds the rows that title a section, like "Current assets". In HTML each of them starts a row group, the header rows are the table's head, headings over several columns name their group of columns, and the labels in the first column head their rows, so a screen reader can tell where each cell belongs.
 - Contents pages come out as lists, captions beside a picture stay with it, and footnotes come after the last column. A bullet the reader left out is looked for in the picture.
 - A table, paragraph or list item that runs over the end of a page comes out in one piece, and so does a table that goes on in the next column. Only the searchable PDF and the plain text keep the pages as they are. New in 0.1.10, the end of one page and the start of the next are laid out together as one picture, so a table whose lower part looks different on its own page (fewer columns, a few rows taken for text) is still one table. On 32 annual-report tables that go on over a page break, from documents never used in training, 30 came out as one table and none was joined by mistake (TEDS 0.969).
+- New in 0.1.12, figures in tables are written as the page prints them ("$5,087", "30.5%"), thousands points misread for commas are mended in English-style tables (tables with decimal commas keep theirs), money tables keep their row labels in their own column, and a new table network reads two more annual-report tables in a hundred without mistakes. Also, the entries of a list that goes on over a page break (exhibit numbers in annual reports) are no longer taken out as a repeated heading row, a heading repeated with one letter misread still is, and tables on typewritten pages keep words with one blank between them in one cell.
 - New in 0.1.11, numbers printed beside the lines of a draft, a bill or a court paper are left out of the text (they stay in the searchable PDF).
 - New in 0.1.10, a page that lies on its side or upside down is turned before it is read (`--no-turning` or `OCR(turn_pages=False)` to stop it). On 844 pages that stand, none was turned by mistake.
 
@@ -198,10 +199,11 @@ How it compares, on 90 Word, web and e-book files (30, 40 and 20) printed to PDF
 
 | | overall | reading order | tables | headings |
 |---|---|---|---|---|
-| SamOCR 0.1.11 | **0.785** | **0.943** | **0.585** | **0.690** |
+| SamOCR 0.1.12 | **0.787** | **0.943** | **0.591** | **0.690** |
+| SamOCR 0.1.11 | 0.785 | **0.943** | 0.585 | **0.690** |
 | SamOCR 0.1.10 | 0.784 | 0.942 | 0.575 | **0.690** |
-| SamOCR 0.1.9 | **0.785** | 0.942 | 0.580 | **0.690** |
-| SamOCR 0.1.8 | **0.785** | 0.942 | 0.582 | **0.690** |
+| SamOCR 0.1.9 | 0.785 | 0.942 | 0.580 | **0.690** |
+| SamOCR 0.1.8 | 0.785 | 0.942 | 0.582 | **0.690** |
 | SamOCR 0.1.7 | 0.781 | 0.942 | 0.561 | 0.687 |
 | Docling 2.150.1 | 0.761 | 0.925 | 0.512 | 0.684 |
 
@@ -213,10 +215,12 @@ The answer keys of these two sets were made by matching each table with the docu
 
 | | annual reports (254 tables) | no mistake | medical articles (206 tables) | no mistake |
 |---|---|---|---|---|
-| SamOCR 0.1.11 large | **0.951** | 87.4% | **0.936** | 80.1% |
-| SamOCR 0.1.11 | **0.951** | **87.8%** | 0.933 | **81.1%** |
+| SamOCR 0.1.12 large | **0.966** | 89.0% | **0.936** | **81.6%** |
+| SamOCR 0.1.12 | 0.965 | **89.4%** | 0.932 | **81.6%** |
+| SamOCR 0.1.11 large | 0.951 | 87.4% | **0.936** | 80.1% |
+| SamOCR 0.1.11 | 0.951 | 87.8% | 0.933 | 81.1% |
 | SamOCR 0.1.10 large | 0.950 | 87.0% | **0.936** | 80.1% |
-| SamOCR 0.1.10 | 0.950 | 87.4% | 0.933 | **81.1%** |
+| SamOCR 0.1.10 | 0.950 | 87.4% | 0.933 | 81.1% |
 | SamOCR 0.1.9 large | 0.950 | 87.0% | 0.928 | 78.6% |
 | SamOCR 0.1.9 | 0.947 | 85.4% | 0.928 | 79.6% |
 | SamOCR 0.1.8 | 0.939 | 84.6% | 0.918 | 77.7% |
