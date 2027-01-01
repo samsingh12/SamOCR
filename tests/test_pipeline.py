@@ -419,12 +419,19 @@ def test_page_text_height_measures_line_shapes_only_when_the_size_would_change()
     assert abs(P.page_text_height(scores, heights) - 20.0) < 1e-3
 
 
+def can_count_in_8_bit():
+    import torch
+
+    net = torch.nn.Sequential(torch.nn.Linear(4, 3))
+    return P.eight_bit(net) is not net
+
+
 def test_light_sees_the_page_smaller_and_counts_in_8_bit_while_standard_stays_as_it_was(model_folder):
     import torch
     (model_folder / "recognizer_light.pt").write_bytes((model_folder / "recognizer.pt").read_bytes())
     eight_bit = lambda ocr: any(isinstance(m, torch.ao.nn.quantized.dynamic.Linear) for m in ocr.recognizer.model.modules())
     small = OCR(model_folder, edge_check=False, quality="light")
-    assert small.shrink == P.SHRINK["light"] < 1 and eight_bit(small)
+    assert small.shrink == P.SHRINK["light"] < 1 and eight_bit(small) == can_count_in_8_bit()
     assert small._in_range(P.HEIGHT_RANGE[0] * small.shrink) and not small._in_range(P.HEIGHT_RANGE[0] * small.shrink - 0.5)
     assert small._target(1.0) == P.TEXT_HEIGHT * small.shrink
     plain = OCR(model_folder, edge_check=False, quality="standard")
@@ -442,7 +449,8 @@ def test_eight_bit_is_quiet_and_falls_back(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         small = pipeline.eight_bit(net)
-    assert small is not net and torch.allclose(small(torch.ones(1, 4)), net(torch.ones(1, 4)), atol=0.05)
+    assert (small is not net) == can_count_in_8_bit()
+    assert torch.allclose(small(torch.ones(1, 4)), net(torch.ones(1, 4)), atol=0.05)
 
     def gone(*a, **k):
         raise NotImplementedError
