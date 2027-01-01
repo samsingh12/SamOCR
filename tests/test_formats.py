@@ -128,3 +128,23 @@ def test_words_inside_a_picture_stay_in_plain_text_and_in_the_workbook():
     book = zipfile.ZipFile(io.BytesIO(F.xlsx(found, "t")))
     words = "".join(book.read(name).decode("utf-8") for name in book.namelist() if "sheet" in name or "shared" in name.lower())
     assert "Sales 2024" in words and "Figure 1" in words
+
+
+def test_json_keeps_parts_in_order_with_boxes_cells_and_pictures():
+    import json
+
+    doc = json.loads(F.json_doc(pages(), "Annual Report", "en"))
+    assert doc["title"] == "Annual Report" and doc["language"] == "en"
+    page = doc["pages"][0]
+    assert (page["number"], page["width"], page["height"], page["dpi"]) == (1, 850, 1100, 100.0)
+    kinds = [b["type"] for b in page["blocks"]]
+    assert kinds == ["title", "heading", "paragraph", "list item", "table", "picture"]
+    title, head, body, item, table, figure = page["blocks"]
+    assert title["level"] == 1 and head["level"] == 2 and head["text"] == "1. Results"
+    assert body["box"] == [100, 210, 700, 235] and body["lines"][0]["words"][0]["text"] == "Sales"
+    assert table["cells"][1] == ["North", "1,234"] and table["header_rows"] == 1 and table["merged"] == []
+    assert figure["caption"] == "Figure 1" and figure["image"].startswith("data:image/") and figure["text"] == "A red square"
+
+
+def test_json_is_one_of_the_formats():
+    assert "json" in F.FORMATS and F.kept(["json"]) is None

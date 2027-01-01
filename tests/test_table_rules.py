@@ -246,6 +246,71 @@ def test_a_blank_form_is_a_table_where_the_page_finder_is_not_quite_sure_of_a_pi
     assert "table" in kinds(0.9) and "table" not in kinds(1.0) and "table" in kinds(0.9, seen_table=0.6)
 
 
+def test_an_invoice_with_one_row_filled_in_is_a_table_where_the_page_finder_sees_a_picture(monkeypatch):
+    names = [line(text, x, 250, x + 80, row=0) for text, x in (("Item", 110), ("Size", 260), ("Price", 410), ("Amount", 560))]
+    filled = [line("Fried rice", 110, 310, 200, row=1), line("60", 560, 310, 600, row=1)]
+    drawn, ys, xs = np.full((800, 800), 250, np.uint8), (215, 235, 295, 355, 415, 475, 535, 595), (100, 250, 400, 550, 700)
+    for y in ys:  # the first line is one that belongs to the text above the table
+        drawn[y:y + 3, 100:703] = 0
+    for x in xs:
+        drawn[215:598, x:x + 3] = 0
+    cells = [["Item", "Size", "Price", "Amount"], ["Fried rice", "", "", "60"]]
+    monkeypatch.setattr(layout, "net_cells", lambda nets, lines, drawn, body: (cells, {}, 1, {(0, c): (x + 10, 250, x + 90, 270) for c, x in enumerate(xs[:4])}))
+    monkeypatch.setattr(layout, "heading_rows", lambda *a: None)
+
+    def blocks(sure: float, lines: list[Line]) -> list:
+        seen = chances(800, 800, {"picture": [(100, 215, 703, 598)]}) * 1.0
+        seen[NAMES.index("picture")] *= sure
+
+        class Finder:
+            def look(self, gray, boxes):
+                return seen, None
+        return layout.layout(drawn, lines, roles=Finder(), nets=[object()])
+
+    made = blocks(0.9, names + filled)
+    assert [b.cells for b in made if b.kind == "table"] == [cells] and not any(b.kind == "figure" for b in made)
+    assert not any(b.kind == "table" for b in blocks(1.0, names + filled))  # a sure picture, a chart with grid lines
+    assert not any(b.kind == "table" for b in blocks(0.9, [names[0]] + filled))  # no heading row
+    monkeypatch.setattr(layout, "FORM_TABLES", 0)
+    assert not any(b.kind == "table" for b in blocks(0.9, names + filled))
+
+
+def test_pictures_text_boxes_and_blank_forms():
+    def page(texts: list[str]) -> list[Line]:
+        places = [(x, y, r) for r, y in enumerate((210, 310, 410)) for x in (120, 320, 520)]
+        return [line(text, x, y, x + 90, row=r) for text, (x, y, r) in zip(texts, places)]
+    names = page(["main server", "second node", "third node"] * 3)
+    form = page(["Name of the firm", "Street and town", "Date signed", "Telephone"])  # the other boxes are still to be filled in
+    drawn, level = np.full((800, 800), 250, np.uint8), np.full((800, 800), 250, np.uint8)
+    for y in (180, 280, 380, 480):
+        drawn[y:y + 3, 100:703] = 0
+    for x in (100, 300, 500, 700):
+        drawn[180:483, x:x + 3] = 0
+    level[180:480, 100:700] = 225
+
+    def kinds(gray: np.ndarray, sure: float, lines: list[Line] = names, seen_table: float = 0.0) -> list[str]:
+        seen = chances(800, 800, {"picture": [(100, 180, 703, 483)]}) * 1.0
+        seen[NAMES.index("picture")] *= sure
+        edges = np.zeros((8, *seen.shape[1:]))
+        ys, xs = np.mgrid[:seen.shape[1], :seen.shape[2]]
+        x, y = (xs + 0.5) / seen.shape[2], (ys + 0.5) / seen.shape[1]
+        edges[4:] = x - 100 / 800, y - 180 / 800, 703 / 800 - x, 483 / 800 - y
+        if seen_table:  # a few places tell of a table twice as high as the drawn one
+            seen[NAMES.index("table"), 20:46, 12:20] = seen_table
+            edges[:4] = x - 100 / 800, y - 180 / 800, 703 / 800 - x, 790 / 800 - y
+
+        class Finder:
+            def look(self, gray, boxes):
+                return seen, edges
+        return [b.kind for b in layout.layout(gray, lines, roles=Finder())]
+
+    assert kinds(drawn, 0.95) == ["table"]
+    assert kinds(level, 0.95) == ["figure"] and "figure" not in kinds(level, 0.6)
+    assert "figure" not in kinds(level, 0.95, page(["text that goes on and on over many lines of a page " * 3] * 9))
+    assert kinds(drawn, 0.9, form) == ["table"] and kinds(drawn, 1.0, form) == ["figure"]
+    assert kinds(drawn, 0.9, form, seen_table=0.6) == ["table"]
+
+
 def test_the_middle_line_of_a_taller_cell_joins_its_row():
     cols = [[0, 60], [100, 260], [300, 340]]
     run = [[line("Asthma and", 100, 100, 220)], [line("A", 0, 111, 12), line("7", 300, 111, 312)], [line("bronchitis", 100, 122, 210)],
@@ -487,3 +552,21 @@ def test_body_shapes_the_keys_never_have_are_tidied():
     grid = [["", "2016", "2015", "2014"], ["Notes", "5", "4", "3"], ["", "", "", ""], ["Debt", "", "", ""], ["Loans", "7", "6", ""]]
     got, spans = tidy_body(grid, {(1, 3): (2, 1), (3, 0): (1, 2)}, 1)
     assert spans == {(2, 0): (1, 4)} and len(got) == 4 and got[3][0] == "Loans"
+
+
+def test_two_amounts_in_one_cell_are_split():
+    """Two amounts with cents read as one line go into the empty cell to the right, or into a new last column; a DR read at the
+    start of the next amount goes back to its own; a heading cell and figures without cents stay."""
+    cells = [["Date", "Amount", "Balance", ""], ["01", "Rs. 7,556.02", "DR 21,820.94", ""], ["02", "4,057.66 20,593.12", "", ""],
+             ["03", "1 234 567", "", ""]]
+    got, _ = layout.split_amounts(cells, {}, {}, 1)
+    assert got == [["Date", "Amount", "Balance", ""], ["01", "Rs. 7,556.02 DR", "21,820.94", ""], ["02", "4,057.66", "20,593.12", ""],
+                   ["03", "1 234 567", "", ""]]
+    last = [["Date", "Balance"], ["01", "2 165.10 CR 45 572.01 CR"], ["02", "1 818.35 DR 43 753.66"], ["03", "43 753.66"]]
+    got, _ = layout.split_amounts(last, {}, {}, 1)
+    assert got == [["Date", "Balance", ""], ["01", "2 165.10 CR", "45 572.01 CR"], ["02", "1 818.35 DR", "43 753.66"], ["03", "43 753.66", ""]]
+    once = [["Date", "Balance"], ["01", "2 165.10 45 572.01"], ["02", "43 753.66"]]
+    assert layout.split_amounts(once, {}, {}, 1)[0] == once
+    spans = {(1, 1): (1, 2)}
+    got, _ = layout.split_amounts([["Date", "Amount", "Balance"], ["01", "8,783.84 29,376.96", ""]], spans, {}, 1)
+    assert got[1] == ["01", "8,783.84", "29,376.96"] and spans == {}

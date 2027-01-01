@@ -66,9 +66,36 @@ def word_ids(text: str) -> list[int]:
     return [zlib.crc32(w.encode()) % BUCKETS for w in (words[0], words[1] if len(words) > 1 else "", words[-1])]
 
 
-def inputs(lines: list[Line], shares: np.ndarray, measured: np.ndarray, height: int, width: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def shared(p: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """The area that each box of `p` shares with each one of `q`."""
+    return np.clip(np.minimum(p[:, None, 2], q[None, :, 2]) - np.maximum(p[:, None, 0], q[None, :, 0]), 0, None) \
+        * np.clip(np.minimum(p[:, None, 3], q[None, :, 3]) - np.maximum(p[:, None, 1], q[None, :, 1]), 0, None)
+
+
+def area(p: np.ndarray) -> np.ndarray:
+    return np.maximum(1e-6, (p[:, 2] - p[:, 0]) * (p[:, 3] - p[:, 1]))
+
+
+def alike(told: np.ndarray) -> np.ndarray:
+    """How alike the blocks of each two lines are: what their boxes share of the room they take together."""
+    both = shared(told, told)
+    return both / np.maximum(1e-6, area(told)[:, None] + area(told)[None, :] - both)
+
+
+def own_inputs(told: np.ndarray, boxes: np.ndarray, body: float) -> tuple[np.ndarray, np.ndarray]:
+    """How each line stands in its own block, as the page finder tells that block's box (`told`: the box and how sure it is), and for each
+    two lines how alike their blocks are and how much of the one lies in the block of the other."""
+    x0, y0, x1, y1 = boxes.T
+    l, t, r, b, sure = told.T
+    looks = np.stack([signed((y0 - t) / body), signed((b - y1) / body), signed((x0 - l) / body), signed((r - x1) / body), sure], 1)
+    held = shared(told, boxes) / area(boxes)[None, :]
+    return looks, np.stack([alike(told), held, held.T], 2)
+
+
+def inputs(lines: list[Line], shares: np.ndarray, measured: np.ndarray, height: int, width: int,
+           told: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The features of each line, its word ids, and how each two lines stand to each other. `shares` holds what the page finder
-    sees under each line, `measured` its stroke width and x-height."""
+    sees under each line, `measured` its stroke width and x-height, `told` the box of each line's own block (`roles.own_boxes`)."""
     n = len(lines)
     boxes = np.array([line.box for line in lines], np.float64)
     long = np.array([len(line.text) >= LONG for line in lines])
@@ -104,12 +131,16 @@ def inputs(lines: list[Line], shares: np.ndarray, measured: np.ndarray, height: 
                      over, beside, np.clip((at[None, :] - at[:, None]) / 8, -2, 2), np.abs(at[None, :] - at[:, None]) == 1,
                      np.clip(np.log(size[None, :] / size[:, None]), -1.5, 1.5), np.clip(np.log(np.maximum(weight, 0.1)[None, :] / np.maximum(weight, 0.1)[:, None]), -1.5, 1.5),
                      np.broadcast_to(ends[:, None], (n, n))], 2)
+    if told is not None:
+        more, two = own_inputs(told, boxes, body)
+        sure, pair = np.concatenate([sure, more], 1), np.concatenate([pair, two], 2)
     return (np.concatenate([shares, look, text, sure], 1).astype(np.float32), np.array([word_ids(line.text) for line in lines], np.int64).reshape(n, WORDS),
             pair.astype(np.float32))
 
 
 LOOKS = len(NAMES) + 17 + 14 + 24 + 1
 PAIRS = 11
+OWN = (5, 3)  # features more where the page finder tells each line's own block
 
 
 class Layer(nn.Module):
@@ -130,45 +161,64 @@ class Layer(nn.Module):
 
 
 class LineNet(nn.Module):
-    def __init__(self, d: int = 128, layers: int = 3, heads: int = 4, text: int = 24, drop: float = 0.1):
+    def __init__(self, d: int = 128, layers: int = 3, heads: int = 4, text: int = 24, drop: float = 0.1, own: int = 0):
         super().__init__()
-        self.config = {"d": d, "layers": layers, "heads": heads, "text": text}
+        self.config = {"d": d, "layers": layers, "heads": heads, "text": text} | ({"own": own} if own else {})
+        self.own, self.pairs = own, PAIRS + own * OWN[1]
         self.words = nn.Embedding(BUCKETS, text)
-        self.first = nn.Sequential(nn.Linear(LOOKS + WORDS * text, d), nn.GELU(), nn.Linear(d, d))
-        self.near = nn.Sequential(nn.Linear(PAIRS, 32), nn.GELU(), nn.Linear(32, heads * layers))
+        self.first = nn.Sequential(nn.Linear(LOOKS + own * OWN[0] + WORDS * text, d), nn.GELU(), nn.Linear(d, d))
+        self.near = nn.Sequential(nn.Linear(self.pairs, 32), nn.GELU(), nn.Linear(32, heads * layers))
         self.layers = nn.ModuleList(Layer(d, heads, drop) for _ in range(layers))
         self.last = nn.LayerNorm(d)
         self.role = nn.Linear(d, len(NAMES))
-        self.join = nn.Sequential(nn.Linear(2 * d + PAIRS, 64), nn.GELU(), nn.Linear(64, 1))
+        self.join = nn.Sequential(nn.Linear(2 * d + self.pairs, 64), nn.GELU(), nn.Linear(64, 1))
 
-    def forward(self, looks: torch.Tensor, ids: torch.Tensor, pair: torch.Tensor, held: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Role scores for each line, and for each line and each of the REACH lines read after it whether both are in one block."""
-        b, n = looks.shape[:2]
+    def known(self, looks: torch.Tensor, ids: torch.Tensor, pair: torch.Tensor, held: torch.Tensor) -> torch.Tensor:
+        """What the network knows about each line once it has seen all of them."""
         x = self.first(torch.cat([looks, self.words(ids).flatten(2)], 2))
         bias = self.near(pair).permute(0, 3, 1, 2).masked_fill(~held[:, None, None, :], -1e4)
         for k, layer in enumerate(self.layers):
             x = layer(x, bias[:, k * layer.heads:(k + 1) * layer.heads])
-        x = self.last(x)
+        return self.last(x)
+
+    def forward(self, looks: torch.Tensor, ids: torch.Tensor, pair: torch.Tensor, held: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Role scores for each line, and for each line and each of the REACH lines read after it whether both are in one block."""
+        n = looks.shape[1]
+        x = self.known(looks, ids, pair, held)
         i = torch.arange(n, device=x.device)[:, None].expand(n, REACH)
         j = (i + torch.arange(1, REACH + 1, device=x.device)).clamp(max=n - 1)
         return self.role(x), self.join(torch.cat([x[:, i], x[:, j], pair[:, i, j]], 3))[..., 0]
 
 
-def load(path: str | Path) -> list[LineNet]:
-    ck = torch.load(path, map_location="cpu", weights_only=True)
+class Nets(list):
+    """Line networks, and beside them the networks that tell the order of the lines (`order_net`), where a file holds any."""
+    order: list = []
+
+
+def opened(parts: list[dict], kind: type[LineNet]) -> list[LineNet]:
     nets = []
-    for part in ck.get("nets", [ck]):
-        net = LineNet(**part["config"])
+    for part in parts:
+        net = kind(**part["config"])
         net.load_state_dict({k: v.float() for k, v in part["state"].items()})
         nets.append(net.eval())
     return nets
 
 
-def tell(nets: list[LineNet], lines: list[Line], shares: np.ndarray, measured: np.ndarray, height: int, width: int) -> tuple[np.ndarray, np.ndarray]:
+def load(path: str | Path) -> Nets:
+    from samocr.order_net import OrderNet
+
+    ck = torch.load(path, map_location="cpu", weights_only=True)
+    nets = Nets(opened(ck.get("nets", [ck]), LineNet))
+    nets.order = opened(ck.get("order", []), OrderNet)
+    return nets
+
+
+def tell(nets: list[LineNet], lines: list[Line], shares: np.ndarray, measured: np.ndarray, height: int, width: int,
+         told: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """The chance of each role for each line, and of each of the REACH lines read after it being in the same block."""
     if not lines or len(lines) > MOST_LINES:
         return shares.copy(), np.full((len(lines), REACH), 0.5)
-    looks, ids, pair = (torch.from_numpy(v)[None] for v in inputs(lines, shares, measured, height, width))
+    looks, ids, pair = (torch.from_numpy(v)[None] for v in inputs(lines, shares, measured, height, width, told if nets[0].own else None))
     held = torch.ones(1, len(lines), dtype=torch.bool)
     with torch.no_grad():
         out = [net(looks, ids, pair, held) for net in nets]

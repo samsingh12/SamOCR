@@ -1,9 +1,10 @@
-"""Scans as Word, Excel, searchable PDF, Markdown or plain text, from the same page layout as the web pages."""
+"""Scans as Word, Excel, searchable PDF, Markdown, JSON or plain text, from the same page layout as the web pages."""
 from __future__ import annotations
 
 import base64
 import hashlib
 import io
+import json
 import re
 import struct
 import zipfile
@@ -20,7 +21,7 @@ from samocr.html import BULLET_SIGNS, Block, Page, arrange, asked_pages, grouped
 from samocr.page_breaks import mended
 from samocr.pipeline import OCR
 
-FORMATS = ("html", "pdf", "docx", "xlsx", "md", "txt")
+FORMATS = ("html", "pdf", "docx", "xlsx", "md", "json", "txt")
 JPEG_QUALITY = 80
 EMU = 914400
 TWIPS = 1440
@@ -136,6 +137,46 @@ def md_table(b: Block) -> str:
     rows = [r + [""] * (width - len(r)) for r in rows]
     lines = ["| " + " | ".join(rows[0]) + " |", "|" + "|".join(["---"] * width) + "|"]
     return "\n".join(lines + ["| " + " | ".join(r) + " |" for r in rows[1:]])
+
+
+def rounded(box) -> list[float]:
+    return [round(float(v), 1) for v in box]
+
+
+def block_dict(b: Block) -> dict:
+    """One part of a page for the JSON output: its kind, box, text and lines, and what its kind adds (a heading's level, a
+    table's cells, header rows and merged cells, a picture's caption and image)."""
+    d: dict = {"type": PARTS.get(b.kind, b.kind), "box": rounded(b.box)}
+    if b.kind in ("title", "h"):
+        d["level"] = max(1, b.tag)
+    if b.kind == "table":
+        d["cells"] = b.cells
+        d["header_rows"] = header_rows(b)
+        d["merged"] = [{"row": r, "column": c, "rows": h, "columns": w} for (r, c), (h, w) in sorted(b.spans.items())]
+    elif b.kind == "figure":
+        d["text"] = "\n".join(line.text for line in b.lines) or b.text
+    else:
+        d["text"] = pieces_text(b).replace("\t", " ")
+    if b.kind in ("table", "figure") and b.caption:
+        d["caption"], d["caption_above"] = b.caption, bool(b.above)
+    if b.kind == "figure" and b.picture:
+        d["image"] = b.picture
+    if b.note:
+        d["footnote"] = True
+    if b.math:
+        d["equation"] = True
+    d["lines"] = [line.to_dict() for line in b.lines]
+    return d
+
+
+def json_doc(pages: list[Page], title: str, lang: str) -> str:
+    """The document as JSON: its title and language, then each page's size and parts in reading order. Boxes are
+    (left, top, right, bottom) in pixels of the page as read, at the page's `dpi`; a table that goes on over a page break
+    is whole on the page where it starts, and `continues` marks a page whose first paragraph goes on from the page before."""
+    doc = {"title": title, "language": lang, "pages": [
+        {"number": p.number, "width": p.width, "height": p.height, "dpi": round(float(p.dpi), 1), "continues": bool(p.runs_on),
+         "blocks": [block_dict(b) for b in p.blocks]} for p in pages]}
+    return json.dumps(doc, ensure_ascii=False, indent=1) + "\n"
 
 
 def text(pages: list[Page], title: str) -> str:
@@ -637,6 +678,8 @@ def written(ocr: OCR, read: list[Page], to: tuple[str, ...] | list[str], name: s
             out[kind] = page_html([(p.number, p.blocks) for p in flowing], title, lang)
         elif kind == "md":
             out[kind] = markdown(flowing, title)
+        elif kind == "json":
+            out[kind] = json_doc(flowing, title, lang)
         elif kind == "txt":
             out[kind] = text(read, title)
         else:

@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import re
 import threading
+import warnings
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
@@ -12,6 +13,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
+import torch
 from PIL import Image, ImageDraw, ImageOps
 
 from samocr import boxes as tick_boxes
@@ -54,6 +56,13 @@ OF = re.compile(r"(Page |page )?\d{1,3} ?(of|/) ?\d{1,3}")
 COUNTISH = re.compile(r"\d{1,3} ?[0oO]?f? ?\d{1,3}")
 SIGNS = (tick_boxes.TICKED, tick_boxes.EMPTY)
 KEEP_FIRST = True
+LINE_SHAPE = True
+SHAPE_GAP = 2.0
+LIGHT_PASS = True
+LIGHT_GROUND = 0.05
+LIGHT_SHAPE = 1.5
+LIGHT_SURE = 0.9
+DARK = 100
 OVERLAP = 0.2
 DOUBLE = 0.5
 AMOUNT = re.compile(r"\(?(\d{1,3}(,\d{3})+(\.\d+)?|\d+\.\d\d?|\d+\))\)?")
@@ -118,6 +127,35 @@ def along(box: Box, slope: float, u: float, v: float) -> Point:
     w, h = (x1 - x0) * length + 2 * margin, y1 - y0 + 2 * margin
     t = margin + v * (y1 - y0)
     return (c * u - s * t + (x0 + x1) / 2 - c * w / 2 + s * h / 2, s * u + c * t + (y0 + y1) / 2 - s * w / 2 - c * h / 2)
+
+
+def page_text_height(scores: np.ndarray, heights: np.ndarray, shrink: float = 1.0) -> float:
+    """The text height that sets the page's size: when the plain measure asks for another size, it is measured again on
+    line-shaped patches only and, where the two differ SHAPE_GAP times or more, the second counts, so a textured picture (12-30: a pile of round crackers) cannot shrink the page until its real
+    lines vanish; pages already at a good size are left as they were."""
+    height = text_height(scores, heights)
+    if height and LINE_SHAPE and not HEIGHT_RANGE[0] * shrink <= height <= HEIGHT_RANGE[1] * shrink:
+        shaped = text_height(scores, heights, shaped=True)
+        if shaped and max(height / shaped, shaped / height) >= SHAPE_GAP:
+            height = shaped
+    return height
+
+
+def dark_ground(page: np.ndarray) -> bool:
+    """Whether a page has enough dark ground (blocks of 16 by 16 pixels darker than DARK) to hold light print."""
+    blocks = np.asarray(Image.fromarray(page).reduce(16)) if min(page.shape) >= 32 else page
+    return float((blocks < DARK).mean()) >= LIGHT_GROUND
+
+
+def light_print(page: np.ndarray, box: Box) -> bool:
+    """Whether the print in a line box is lighter than its ground: the box's brightest pixels lie further from its middle grey
+    than its darkest do. Dark print on a dim photo (a grey receipt) stays dark print however dark its paper is."""
+    x0, y0, x1, y1 = (int(round(v)) for v in box)
+    region = page[max(0, y0):max(y0 + 1, y1), max(0, x0):max(x0 + 1, x1)]
+    if region.size == 0:
+        return False
+    low, middle, high = np.percentile(region, (5, 50, 95))
+    return high - middle > middle - low
 
 
 def overlaps(a: Box, b: Box, share: float = OVERLAP) -> bool:
@@ -206,6 +244,16 @@ class Line:
         d["confidence"] = round(self.confidence, 4)
         d["words"] = [word.to_dict() for word in self.words]
         return d
+
+
+def eight_bit(model: torch.nn.Module) -> torch.nn.Module:
+    """A copy of `model` whose Linear layers count in 8 bits; the model itself where this PyTorch can no longer do it."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return torch.ao.quantization.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8)
+    except (AttributeError, ImportError, NotImplementedError, RuntimeError):
+        return model
 
 
 def doubled(w: Word, i: int, v: Word, j: int) -> bool:
@@ -411,6 +459,11 @@ def icons(text: str) -> str | None:
 
 QUALITIES = ("light", "standard", "large")
 RECOGNIZERS = {"light": "recognizer_light.pt", "standard": "recognizer.pt", "large": "recognizer_large.pt"}
+# light (0.1.13: its own small reading network, under a second a page on one core): the line finder sees the page at SHRINK of its usual size (text heights and their range shrink with it), the
+# reading networks' linear layers count in 8-bit integers on a processor, and the layout keeps only its smaller page finder
+SHRINK = {"light": 0.6}
+EIGHT_BIT = {"light"}
+ONE_PAGE_FINDER = {"light"}
 # A second line finder, taught on receipt photos, for pages that are photographs: little white paper and a paper brightness that changes
 # across the picture (light, shadow, background). Scanned and rendered pages keep the first finder. 0 turns it off.
 PHOTO_FINDER = 1
@@ -473,6 +526,22 @@ class OCR:
         if edge_check and not edges.exists() and root == cache_dir():
             edges = fetch("edges.pt")
         self.edges = Recognizer(edges, root / "char_counts.npz", root / "words.npz", device) if edge_check and edges.exists() else None
+        self.shrink = SHRINK.get(quality, 1.0)
+        if quality in EIGHT_BIT and str(device) == "cpu":
+            for reader in (self.recognizer, self.recognizer.second, self.edges):
+                if reader is not None:  # a copy: networks loaded once may serve other readers too
+                    reader.model = eight_bit(reader.model)
+
+    def _maps(self, page: np.ndarray, scale: float) -> tuple[np.ndarray, np.ndarray, float]:
+        """The line finder's maps of a page, seen at SHRINK of the size `scale` asks for."""
+        return score_maps(self.finder, page, scale / self.shrink)
+
+    def _in_range(self, height: float) -> bool:
+        return HEIGHT_RANGE[0] * self.shrink <= height <= HEIGHT_RANGE[1] * self.shrink
+
+    def _target(self, height: float) -> float:
+        """The text height the finder is to see when `height` lies outside its range."""
+        return (TEXT_HEIGHT if height < HEIGHT_RANGE[0] * self.shrink else LARGE_TEXT_HEIGHT) * self.shrink
 
     @property
     def finder(self) -> LineDetector:
@@ -487,7 +556,7 @@ class OCR:
         candidates = []
         for turn_by in self.turns:
             turned = turn(page, turn_by)
-            scores, heights, factor = score_maps(self.finder, turned, scale)
+            scores, heights, factor = self._maps(turned, scale)
             for box, slope in boxes_from_maps(scores, heights, factor, turned):
                 polygon = turn_back(corners(box, slope), turn_by, turned.shape, page.shape)
                 if any(meet(polygon, q) and share_inside(polygon, q) > TURNED_TAKEN and len(texts[j].strip()) > 3
@@ -598,22 +667,37 @@ class OCR:
 
     def find(self, page: np.ndarray, scale: float) -> list[tuple[Box, float]]:
         """The boxes and slopes of the lines on a page, seen at the size its text needs."""
-        scores, heights, factor = score_maps(self.finder, page, scale)
-        height = text_height(scores, heights)
-        if height and not HEIGHT_RANGE[0] <= height <= HEIGHT_RANGE[1]:
-            scores, heights, factor = score_maps(self.finder, page, scale * height / (TEXT_HEIGHT if height < HEIGHT_RANGE[0] else LARGE_TEXT_HEIGHT))
+        scores, heights, factor = self._maps(page, scale)
+        height = page_text_height(scores, heights, self.shrink)
+        if height and not self._in_range(height):
+            scores, heights, factor = self._maps(page, scale * height / self._target(height))
         return boxes_from_maps(scores, heights, factor, page)
+
+    def light_lines(self, flipped: np.ndarray, scale: float, found: list[tuple[Box, float]]) -> list[tuple[Box, float]]:
+        """Lines of light print on dark ground, found on the inverted page at the size its own light print needs.
+
+        Kept: line-shaped boxes (LIGHT_SHAPE times as wide as tall) whose print is lighter than its ground and which no line
+        of dark print found as drawn touches (found lines of light print are its pieces and give way); a dark picture (a flock of sheep)
+        can light up as one tall patch on the inverted page."""
+        scores, heights, factor = self._maps(flipped, scale)
+        height = page_text_height(scores, heights, self.shrink)
+        if height and not self._in_range(height):
+            scale *= height / self._target(height)
+            scores, heights, factor = self._maps(flipped, scale)
+        page = 255 - flipped
+        return [(box, slope) for box, slope in boxes_from_maps(scores, heights, factor, flipped) if box[2] - box[0] >= LIGHT_SHAPE * (box[3] - box[1])
+                and light_print(page, box) and not any(overlaps(box, other, 0.0) and not light_print(page, other) for other, _ in found)]
 
     def read_as_it_lies(self, page: np.ndarray, dpi: float | None = None) -> tuple[list[Line], tuple[list[np.ndarray], list[tuple]]]:
         """The lines of a grey page read as it lies, and what was read: the line pictures and their readings."""
         original = page
         scale = (dpi or max(page.shape) / PAGE_LENGTH) / 72
-        scores, heights, factor = score_maps(self.finder, page, scale)
-        height, first = text_height(scores, heights), None
-        if height and not HEIGHT_RANGE[0] <= height <= HEIGHT_RANGE[1]:
+        scores, heights, factor = self._maps(page, scale)
+        height, first = page_text_height(scores, heights, self.shrink), None
+        if height and not self._in_range(height):
             first = scores, heights, factor
-            scale *= height / (TEXT_HEIGHT if height < HEIGHT_RANGE[0] else LARGE_TEXT_HEIGHT)
-            scores, heights, factor = score_maps(self.finder, page, scale)
+            scale *= height / self._target(height)
+            scores, heights, factor = self._maps(page, scale)
         angle = 0.0
         for _ in range(TURNS):
             tilt = tilt_from_maps(scores)
@@ -621,19 +705,26 @@ class OCR:
                 break
             angle += tilt
             page = turn(original, angle)
-            scores, heights, factor = score_maps(self.finder, page, scale)
+            scores, heights, factor = self._maps(page, scale)
         found = boxes_from_maps(scores, heights, factor, page)
         if first is not None and not angle and KEEP_FIRST:
             taken = [box for box, _ in found]
             found += [(box, slope) for box, slope in boxes_from_maps(*first, page)
-                      if HEIGHT_RANGE[0] <= (box[3] - box[1]) * first[2] <= HEIGHT_RANGE[1] and not any(overlaps(box, other) for other in taken)]
-        crops, boxes, slopes = [], [], []
-        for box, slope in parted(page, found):
-            crop = crop_line(page, box, slope)
-            if crop is not None:
-                crops.append(crop)
-                boxes.append(box)
-                slopes.append(slope)
+                      if self._in_range((box[3] - box[1]) * first[2]) and not any(overlaps(box, other) for other in taken)]
+        light, flipped = [], None
+        if LIGHT_PASS and dark_ground(page):
+            flipped = 255 - page
+            light = self.light_lines(flipped, scale, found)
+            found = [(box, slope) for box, slope in found if not any(overlaps(box, other) for other, _ in light)]
+        crops, boxes, slopes, first_light = [], [], [], 0
+        for source, lines in ((page, found), (flipped, light)):
+            first_light = len(crops)
+            for box, slope in parted(source, lines) if lines else ():
+                crop = crop_line(source, box, slope)
+                if crop is not None:
+                    crops.append(crop)
+                    boxes.append(box)
+                    slopes.append(slope)
         if not crops and not self.turns:
             return [], ([], [])
         read = self.recognizer.read(crops) if crops else []
@@ -642,6 +733,7 @@ class OCR:
             read = self.lone_again(crops, read)
         drop, trim = self.decoration(crops, boxes, read, page.shape[0]) if crops else (set(), {})
         drop |= specks(page, boxes, read)
+        drop |= {i for i in range(first_light, len(crops)) if read[i][1] < LIGHT_SURE}
         texts = [trim.get(i, text) for i, (text, *_) in enumerate(read)]
         if drop:
             keep = [i for i in range(len(crops)) if i not in drop]

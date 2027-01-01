@@ -369,3 +369,83 @@ def test_a_short_crop_with_only_specks_is_not_read_again():
     reader = LoneReader("1")
     read = P.OCR.lone_again(type("Page", (), {"recognizer": reader})(), [crop], [nothing])
     assert reader.seen == [] and read[0][0] == ""
+
+
+def strokes(page, box, value):
+    x0, y0, x1, y1 = box
+    for x in range(x0 + 2, x1 - 2, 8):
+        page[y0 + 4:y1 - 4, x:x + 2] = value
+
+
+def test_dark_ground_and_light_print_on_it():
+    page = np.full((320, 320), 250, np.uint8)
+    assert not P.dark_ground(page)
+    page[:120, :] = 30
+    assert P.dark_ground(page)
+    page[150:200, :] = 110
+    strokes(page, (10, 10, 200, 60), 240)
+    strokes(page, (10, 150, 200, 200), 20)
+    assert P.light_print(page, (10, 10, 200, 60))
+    assert not P.light_print(page, (10, 150, 200, 200))
+
+
+def test_light_lines_keep_line_shapes_of_light_print_and_give_way_to_dark_lines(monkeypatch):
+    """12-30: a dark flock of sheep lit up as one tall box on the inverted page; dim receipts hold dark print on grey paper."""
+    page = np.full((400, 400), 250, np.uint8)
+    page[:200, :] = 30
+    title, flock, piece, below, beside = (20, 20, 300, 60), (20, 80, 150, 190), (40, 25, 90, 55), (20, 300, 300, 340), (20, 120, 380, 160)
+    strokes(page, title, 240)
+    strokes(page, flock, 240)
+    strokes(page, below, 20)
+    strokes(page, beside, 240)
+    page[125:155, 25:205] = 120
+    dark_line = (25, 125, 205, 155)
+    strokes(page, dark_line, 10)
+    monkeypatch.setattr(P, "score_maps", lambda finder, image, scale: (None, None, 1.0))
+    monkeypatch.setattr(P, "page_text_height", lambda scores, heights, shrink=1.0: 0.0)
+    monkeypatch.setattr(P, "boxes_from_maps", lambda s, h, f, image: [(title, 0.0), (flock, 0.0), (below, 0.0), (beside, 0.0)])
+    got = [box for box, _ in P.OCR.light_lines(type("S", (), {"finder": None, "shrink": 1.0, "_maps": P.OCR._maps, "_in_range": P.OCR._in_range, "_target": P.OCR._target})(), 255 - page, 1.0, [(piece, 0.0), (dark_line, 0.0)])]
+    assert got == [title]
+
+
+def test_page_text_height_measures_line_shapes_only_when_the_size_would_change():
+    scores = np.zeros((120, 120), np.float32)
+    heights = np.zeros_like(scores)
+    scores[100:102, 10:110] = 1.0
+    heights[100:102, 10:110] = np.log(5.0)
+    assert abs(P.page_text_height(scores, heights) - 20.0) < 1e-3
+    scores[5:85, 5:85] = 1.0
+    heights[5:85, 5:85] = np.log(300.0)
+    assert abs(P.page_text_height(scores, heights) - 20.0) < 1e-3
+
+
+def test_light_sees_the_page_smaller_and_counts_in_8_bit_while_standard_stays_as_it_was(model_folder):
+    import torch
+    (model_folder / "recognizer_light.pt").write_bytes((model_folder / "recognizer.pt").read_bytes())
+    eight_bit = lambda ocr: any(isinstance(m, torch.ao.nn.quantized.dynamic.Linear) for m in ocr.recognizer.model.modules())
+    small = OCR(model_folder, edge_check=False, quality="light")
+    assert small.shrink == P.SHRINK["light"] < 1 and eight_bit(small)
+    assert small._in_range(P.HEIGHT_RANGE[0] * small.shrink) and not small._in_range(P.HEIGHT_RANGE[0] * small.shrink - 0.5)
+    assert small._target(1.0) == P.TEXT_HEIGHT * small.shrink
+    plain = OCR(model_folder, edge_check=False, quality="standard")
+    assert plain.shrink == 1.0 and not eight_bit(plain) and plain._target(50.0) == P.LARGE_TEXT_HEIGHT
+
+
+def test_eight_bit_is_quiet_and_falls_back(monkeypatch):
+    import warnings
+
+    import torch
+
+    from samocr import pipeline
+
+    net = torch.nn.Sequential(torch.nn.Linear(4, 3))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        small = pipeline.eight_bit(net)
+    assert small is not net and torch.allclose(small(torch.ones(1, 4)), net(torch.ones(1, 4)), atol=0.05)
+
+    def gone(*a, **k):
+        raise NotImplementedError
+
+    monkeypatch.setattr(torch.ao.quantization, "quantize_dynamic", gone)
+    assert pipeline.eight_bit(net) is net

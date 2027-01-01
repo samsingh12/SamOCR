@@ -1,7 +1,8 @@
 import numpy as np
 from PIL import Image
 
-from samocr.html import Block, column_groups, dotted, export, known_heading, last_row, layout, named_table, next_picture, numbered_heads, only_text, pictures, row_labels, seen_pictures, side_captions, to_html, without_edges
+import samocr.html as layout_module
+from samocr.html import Block, column_groups, dotted, equation_order, export, known_heading, last_row, layout, named_table, next_picture, numbered_heads, only_text, over_labels, pictures, row_labels, seen_pictures, pictures_in_order, side_captions, to_html, without_edges, told_pictures, with_frame
 from samocr.pipeline import Line
 from samocr.roles import NAMES
 
@@ -255,14 +256,13 @@ def test_formulas_names_under_quotes_and_letters_of_a_logo_are_no_headings():
         def __init__(self, pictured):
             self.pictured = pictured
 
-        def heading(self, block):
-            return 0.95
-
         def chance(self, lines, *names, told=None):
             return self.pictured
 
-    def is_heading(text, pictured=0.0):
-        return known_heading(Block("p", [line(text, 100, 100, 500)], (100, 100, 500, 130), text), Sure(pictured))
+    def is_heading(text, pictured=0.0, chance=0.95):
+        known = Sure(pictured)
+        known.heading = lambda block: chance
+        return known_heading(Block("p", [line(text, 100, 100, 500)], (100, 100, 500, 130), text), known)
 
     assert is_heading("Results") and is_heading("Methods – Part 2") and is_heading("IV")
     assert not is_heading("NaOH + H+ → Na+ + H2O")
@@ -270,6 +270,8 @@ def test_formulas_names_under_quotes_and_letters_of_a_logo_are_no_headings():
     assert not is_heading("—Robert Christgau")
     assert not is_heading("Ni", pictured=0.5)
     assert not is_heading("• Ethical Standards")
+    long = "Our reserves are estimates and " + "may change with prices and costs " * 6
+    assert is_heading("W") and is_heading(long) and not is_heading("8", chance=0.7) and not is_heading(long, chance=0.7) and is_heading("Costs", chance=0.7) and not is_heading("Costs", chance=0.5)
 
 
 def test_a_number_on_a_line_of_its_own_joins_the_heading_below():
@@ -277,6 +279,22 @@ def test_a_number_on_a_line_of_its_own_joins_the_heading_below():
     assert [b.text for b in numbered_heads([block("4.2", 100), block("Results", 125)], None)] == ["4.2 Results"]
     assert [b.text for b in numbered_heads([block("4.2", 100), block("5 Results", 125)], None)] == ["4.2", "5 Results"]
     assert [b.text for b in numbered_heads([block("4.2", 100), block("Results", 300)], None)] == ["4.2", "Results"]
+
+
+def test_labels_of_pictures_and_tables():
+    for text in ("Figure 3. Sales", "FIG. 3A", "Fig. 2c", "FIG 9-1-15 U.S. Terminal", "Table (3) \u2013 PROOF OF RESIDENCY", "Table 2", "Exhibit A", "FIG. 7a- image"):
+        assert layout_module.CAPTION.match(text), text
+    for text in ("FIGS. 2, 3 and 4 illustrate", "Figures are rounded", "Table of Contents", "Fig leaves", "Map of the area", "Photography 3"):
+        assert not layout_module.CAPTION.match(text), text
+    assert layout_module.SPEAKS.match("Fig. 3a shows") and layout_module.SPEAKS.match("Table 2 gives") and not layout_module.SPEAKS.match("Table 2 Costs")
+    assert layout_module.TAGGED.fullmatch("[Chemical Formula 14]") and layout_module.TAGGED.fullmatch("[FIG. 2]") and not layout_module.TAGGED.fullmatch("[0045]")
+
+
+def test_a_number_apart_on_the_line_of_its_heading_joins_it():
+    piece = lambda text, x0, x1: Block("h", [line(text, x0, 100, x1)], (x0, 100, x1, 120), text)
+    beside = lambda x, text: [b.text for b in numbered_heads([piece(text, 0, 40), piece("ABSTRACT", x, x + 90)], None)]
+    assert beside(120, "(57)") == ["(57) ABSTRACT"] and beside(120, "[57]") == ["[57] ABSTRACT"] and beside(90, "3.") == ["3. ABSTRACT"]
+    assert beside(400, "(57)") == ["(57)", "ABSTRACT"] and beside(120, "SCHEDULE") == ["SCHEDULE", "ABSTRACT"]
 
 
 def test_two_rules_hold_a_table_only_with_its_caption():
@@ -318,6 +336,67 @@ def test_the_last_table_of_a_page_keeps_its_title_above_the_page_number():
     speck, chart = line("8", 40, 1085, 52, h=12, row=6), line("Figure 2. Sales by region", 100, 1060, 330, row=5)
     out = to_html([(gray, [text[0], chart, speck, *cells])], words={"region": 1})  # a speck in the margin; the drawn table is called a figure
     assert "<caption>Figure 2. Sales by region</caption>" in out
+
+
+def test_a_small_picture_is_kept_where_the_finder_is_sure_and_no_text_lies_in_it():
+    chances, own = np.zeros((len(NAMES), 200, 160), np.float32), np.zeros((4, 200, 160), np.float32)
+    x0, y0, x1, y1 = 20, 60, 28, 67  # cells: 0.18% of the page
+    chances[NAMES.index("picture"), y0:y1, x0:x1] = 0.9
+    ys, xs = np.mgrid[0:200, 0:160]
+    own[:] = np.stack([(xs + 0.5 - x0) / 160, (ys + 0.5 - y0) / 200, (x1 - xs - 0.5) / 160, (y1 - ys - 0.5) / 200]).clip(0)
+    box = told_pictures(chances, own, 2000, 1600)[0]
+    assert np.allclose(box, (200, 600, 280, 670), atol=1)
+    assert told_pictures(chances, own, 2000, 1600, [line("Note", 195, 610, 285, h=50)]) == []
+    chances[NAMES.index("picture"), y0:y1, x0:x1] = 0.6
+    assert told_pictures(chances, own, 2000, 1600) == []
+
+
+def test_a_picture_is_cut_out_with_the_frame_just_outside_its_box():
+    gray = np.full((1000, 1000), 250, np.uint8)
+    gray[100:103, 100:400] = gray[397:400, 100:400] = 0
+    gray[100:400, 100:103] = gray[100:400, 397:400] = 0
+    found = (107, 106, 392, 393)  # what the page finder says, some points inside the drawn frame
+    assert with_frame(gray, found, []) == (97, 96, 402, 403)
+    assert with_frame(gray, found, [(392, 200, 480, 220)]) == (97, 96, 392, 403)  # text begins at the right edge
+    assert with_frame(gray, found, [(150, 402, 300, 420)]) == (97, 96, 402, 402)  # and here under the frame
+    assert with_frame(gray, (150, 150, 350, 350), []) == (146, 146, 354, 354)  # nothing is drawn near these edges
+    gray[146, 200] = 0  # a speck
+    assert with_frame(gray, (150, 150, 350, 350), []) == (146, 146, 354, 354)
+    pale = np.random.default_rng(3).normal(235, 8, (1000, 1000)).clip(0, 255).astype(np.uint8)  # a grey line round a chart on a grainy scan
+    pale[100:103, 100:400] -= 40
+    assert with_frame(pale, (107, 108, 392, 393), []) == (103, 98, 396, 397)
+
+
+def test_labels_just_outside_a_chart_are_a_part_of_it_and_no_other_text_is():
+    class Network:  # the chance of being part of a picture
+        def chance(self, lines, name):
+            return {"Sales in 2020 rose": 0.1, "Hall & Co, Printers": 0.7}.get(lines[0].text, 0.95)
+
+    class Finder:  # how surely it sees a picture under a line, and the box that the points of the line tell
+        gray, chances = np.zeros((1100, 850)), np.full((len(NAMES), 64, 48), 0.9)
+
+        def of(self, lines):
+            seen = np.zeros((len(lines), len(NAMES)))
+            seen[:, NAMES.index("picture")] = [0.1 if line.text == "Page 3 of 9" else 0.9 for line in lines]
+            return seen, None, np.array([(*boxes.get(line.text, line.box), 1.0) for line in lines])
+
+    def grown(*lines, box=(100, 100, 500, 400), others=(), labels=4, sure=0.9):
+        Finder.chances[:] = sure
+        chart, lines = Block("figure", box=box), [line(t, box[0] + 10, box[1] + 10 * k, box[0] + 30, h=8) for k, t in enumerate("abcd"[:labels])] + list(lines)
+        chart.lines = [one for one in lines if layout_module.inside(one, box)]
+        over_labels([chart], list(lines), Network(), Finder(), list(others), 20.0)
+        return chart.box, [one.text for one in chart.lines][labels:]
+
+    chart, beside = (60, 100, 520, 440), (620, 100, 1000, 400)
+    boxes = {"0.5": chart, "Year": chart, "West": chart, "2019": chart, "7.5": beside, "Hall & Co, Printers": (80, 40, 420, 100)}
+    axis, year, inner, neighbour = line("0.5", 64, 240, 92), line("Year", 280, 410, 330), line("West", 200, 200, 240), line("7.5", 560, 240, 600)
+    assert grown(axis, inner, year, neighbour) == ((64, 100, 500, 430), ["0.5", "West", "Year"])  # the chart beside it was not found, its label stays
+    text = line("Sales in 2020 rose", 100, 410, 480)
+    assert grown(axis, text, line("2019", 280, 440, 330)) == ((64, 100, 500, 400), ["0.5"])  # nothing is taken from beyond a paragraph
+    assert grown(axis, others=[(60, 200, 98, 300)]) == ((100, 100, 500, 400), [])  # nor out of a table
+    assert grown(line("Hall & Co, Printers", 170, 60, 420), box=(80, 40, 160, 100)) == ((80, 40, 160, 100), [])  # a name beside a logo stays text
+    assert grown(axis, labels=3) == grown(axis, sure=0.8) == ((100, 100, 500, 400), [])  # nor does a photograph, a signature or an unsure picture take in what stands beside it
+    assert grown(axis, line("Page 3 of 9", 280, 410, 380)) == ((64, 100, 500, 400), ["0.5"])  # the page finder sees text there
 
 
 def test_a_picture_stops_where_the_caption_begins():
@@ -425,12 +504,39 @@ def test_captions_of_two_pictures_side_by_side_go_to_their_own_picture():
     blocks = side_captions([pair, row(344, ("one of two", 100), ("one of two", 450)), text], [left, right], None, 20.0)
     assert [[x.text for x in b.lines] for b in blocks[:2]] == [["Figure 1. The left", "one of two"], ["Figure 2. The right", "one of two"]] and blocks[2] is text
     plain = row(320, ("Name", 100), ("Date", 450))
-    assert side_captions([plain], [left, right], None, 20.0) == [plain] and side_captions([pair], [], None, 20.0) == [pair]
+    assert [b.lines[0].text for b in side_captions([plain], [left, right], None, 20.0)] == ["Name", "Date"]  # each under its own picture
+    assert side_captions([plain], [left], None, 20.0) == [plain] and side_captions([pair], [], None, 20.0) == [pair]
     label = side_captions([row(320, ("Figure 1.", 100), ("The left one", 210), ("Figure 2.", 450), ("The right one", 560))], [left, right], None, 20.0)
     assert [[x.text for x in b.lines] for b in label] == [["Figure 1.", "The left one"], ["Figure 2.", "The right one"]]
     page_ = [left, right, *blocks]
     assert next_picture(blocks[0], page_, 120.0) is left and next_picture(blocks[1], page_, 120.0) is right
     assert next_picture(blocks[1], page_, 10.0) is None and next_picture(text, page_, 400.0) is None  # too far; captions stand between
+
+
+def test_an_equation_is_read_from_left_to_right_a_fraction_from_top_to_bottom():
+    told = lambda lines: [x.text for x in equation_order(lines)]
+    # by rows: the top of the fraction dy/dt, the line in the middle, the bottom of the fraction
+    first = [line("dy", 100, 100, 130), line("= 3y + 2", 140, 112, 260), line("dt", 100, 124, 130)]
+    assert told(first) == ["dy", "dt", "= 3y + 2"]
+    second = [line("dx", 200, 190, 230), line("f(x) =", 100, 202, 190), line("g(x)", 240, 202, 290), line("(4)", 600, 202, 630), line("dt", 200, 214, 230)]
+    assert told(second) == ["f(x) =", "dx", "dt", "g(x)", "(4)"]
+    assert told([*first, *second]) == ["dy", "dt", "= 3y + 2", "f(x) =", "dx", "dt", "g(x)", "(4)"]  # one equation after the other
+    plain = [line("a = b + c", 100, 100, 220), line("(1)", 600, 100, 630), line("d = e", 100, 130, 180), line("(2)", 600, 130, 630)]
+    assert told(plain) == [x.text for x in plain] and equation_order([]) == [] and equation_order(plain[:1]) == plain[:1]
+
+
+def test_pictures_beside_each_other_are_read_from_left_to_right_each_with_its_name():
+    image = page()
+    for x, y in ((100, 304), (400, 302), (700, 300)):  # the right one begins a little higher
+        image[y:y + 200, x:x + 200] = 90
+    lines = [line("The three parts of the pump as they are delivered to the buyer", 100, 200, 800), *(line(t, x + 40, 530, x + 160, row=1) for t, x in (("The valve", 100), ("The motor", 400), ("The pipe", 700)))]
+    parts = [("figure", 100), ("p", "The valve"), ("figure", 400), ("p", "The motor"), ("figure", 700), ("p", "The pipe")]
+    told = lambda lines: [(b.kind, round(b.box[0], -2) if b.kind == "figure" else b.text) for b in layout(image, lines, {})][1:]
+    assert told(lines) == parts
+    title = line("Figure 2. The parts of the pump, seen from the side of the motor", 100, 580, 800, row=2)
+    assert told([*lines, title]) == [*parts, ("p", title.text)]  # the last name is no label inside the picture
+    three = [Block("figure", box=box) for box in ((700.0, 300.0, 900.0, 500.0), (400.0, 302.0, 600.0, 502.0), (100.0, 304.0, 300.0, 504.0), (100.0, 600.0, 300.0, 700.0))]
+    assert pictures_in_order(three) == [three[2], three[1], three[0], three[3]]
 
 
 def test_a_list_of_figures_keeps_its_rows():

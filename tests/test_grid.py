@@ -199,3 +199,47 @@ def test_a_pale_line_ends_where_it_is_no_longer_drawn():
 def test_pieces_of_a_broken_line_are_one_line():
     lines = mended([(100.0, 50, 300), (100.5, 306, 700), (160.0, 50, 300), (100.0, 760, 900)], 9)
     assert [(round(y), x0, x1) for y, x0, x1 in lines] == [(100, 50, 700), (160, 50, 300), (100, 760, 900)]
+
+
+def _strokes_reference(mask, length, thick, gap=3):
+    """strokes as it was before the groups kept their order themselves: sorted again after every run."""
+    from samocr.grid import runs
+    groups = []
+    for row, start, end in sorted(runs(mask, length)):
+        joined = False
+        for g in reversed(groups):
+            if row - g[4] > gap:
+                break
+            if start < g[3] and end > g[2]:
+                g[0] += row
+                g[1] += 1
+                g[2], g[3], g[4] = min(g[2], start), max(g[3], end), row
+                joined = True
+                break
+        if not joined:
+            groups.append([row, 1, start, end, row, row])
+        groups.sort(key=lambda g: g[4])
+    return [(g[0] / g[1], g[2], g[3]) for g in groups if g[4] - g[5] + 1 <= thick]
+
+
+def test_strokes_same_as_before_on_random_pictures():
+    from samocr.grid import strokes
+    rng = np.random.default_rng(1)
+    for i in range(400):
+        h, w = int(rng.integers(5, 80)), int(rng.integers(20, 200))
+        mask = rng.random((h, w)) < rng.choice([0.3, 0.6, 0.9])
+        mask[rng.integers(0, h, 4)] = True
+        length, thick, gap = int(rng.integers(1, 25)), float(rng.integers(1, 8)), int(rng.integers(1, 4))
+        assert strokes(mask, length, thick, gap) == _strokes_reference(mask, length, thick, gap)
+
+
+def test_upper_quarter_is_numpys_75th_percentile_to_the_bit():
+    from samocr.grid import upper_quarter
+    rng = np.random.default_rng(0)
+    for i in range(3000):
+        n = int(rng.integers(1, 1500))
+        a = (rng.random(n) * rng.choice([1, 255, 1e-3])).astype(np.float32)
+        if i % 3 == 0:
+            a = np.round(a)
+        want, got = np.percentile(a, 75), upper_quarter(a)
+        assert want == got and type(want) is type(got)

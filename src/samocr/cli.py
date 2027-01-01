@@ -29,7 +29,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("files", nargs="+", help="image files or PDFs")
     parser.add_argument("--dpi", type=float, help="resolution of the input (images: taken from the file, else estimated from the text height; PDFs: rendered at 200)")
     parser.add_argument("--pages", help="pages to read, e.g. 1,3-5")
-    parser.add_argument("--json", action="store_true", help="print lines with boxes and confidences as JSON")
+    parser.add_argument("--lines-json", action="store_true", help="print the lines with their words, boxes and confidences as JSON "
+                        "(--json before 0.1.13)")
     parser.add_argument("--models", help="folder with detector.pt, recognizer.pt, char_counts.npz and words.npz")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--quality", choices=QUALITIES, default="standard",
@@ -49,14 +50,19 @@ def main(argv: list[str] | None = None) -> int:
                         "finds to be page decoration (by default they are left out)")
     parser.add_argument("--html", action="store_true", help="write each file as a web page with its headings, paragraphs, lists, tables, "
                         "pictures and tick boxes (NAME.html beside the file, or in --out)")
+    for kind, what in (("pdf", "a searchable PDF"), ("docx", "a Word file"), ("xlsx", "an Excel workbook"), ("md", "Markdown"),
+                       ("json", "JSON: each page's parts in reading order with their boxes, lines and words"), ("txt", "plain text")):
+        parser.add_argument(f"--{kind}", action="store_true", help=f"write each file as {what} (NAME.{kind}; the same as --to {kind})")
     parser.add_argument("--to", help="write each file in these formats, comma separated: html, pdf (searchable: each page's picture with "
-                        "the text under it), docx, xlsx (each table on its own sheet, then all the text), md, txt")
-    parser.add_argument("--out", help="folder for the files --html and --to write (default: beside each input)")
+                        "the text under it), docx, xlsx (each table on its own sheet, then all the text), md, json (each page's headings, paragraphs, lists, "
+                        "tables with their cells and pictures, in reading order, with boxes and confidences), txt")
+    parser.add_argument("--out", help="folder for the files --html, --pdf, --docx, --xlsx, --md, --json, --txt and --to write (default: beside each input)")
     parser.add_argument("--lang", help="language of the text, written into the file (default: told from its words)")
     args = parser.parse_args(argv)
     formats = [f.strip().lower() for f in (args.to or "").split(",") if f.strip()]
     if args.html and "html" not in formats:
         formats.insert(0, "html")
+    formats += [kind for kind in ("pdf", "docx", "xlsx", "md", "json", "txt") if getattr(args, kind) and kind not in formats]
     if formats:
         from samocr.formats import FORMATS
         unknown = [f for f in formats if f not in FORMATS]
@@ -87,13 +93,13 @@ def main(argv: list[str] | None = None) -> int:
     else:
         results = (ocr.read_file(name, args.dpi, pages) for name in args.files)
     for name, result in zip(args.files, results):
-        if args.json:
+        if args.lines_json:
             output.append({"file": name, "pages": [[line.to_dict() for line in page] for page in result]})
         else:
             for page in result:
                 rows = itertools.groupby((line for line in page if line.text), key=lambda line: line.row)
                 sys.stdout.write("\n".join(" ".join(line.text for line in row) for _, row in rows) + "\n\n")
-    if args.json:
+    if args.lines_json:
         json.dump(output, sys.stdout, ensure_ascii=False, indent=1)
         sys.stdout.write("\n")
     return 0

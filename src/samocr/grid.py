@@ -42,6 +42,7 @@ MEND_OFF = 3.0
 MEND_OVER = 1.0
 BAND_EVEN = 25
 BAND_ROWS = 0.2
+HEADED = (3, 0.6)  # words in so many cells of the first row that has any, and in this share of the columns, are a table's heading
 
 
 @dataclass
@@ -66,32 +67,43 @@ def window(a: np.ndarray, size: int, op) -> np.ndarray:
 
 def runs(mask: np.ndarray, length: int) -> list[tuple[int, int, int]]:
     """Runs of ink along each row at least `length` long, as (row, start, end)."""
-    padded = np.zeros((mask.shape[0], mask.shape[1] + 2), np.int8)
-    padded[:, 1:-1] = mask
-    d = np.diff(padded, axis=1)
-    rows, starts = np.nonzero(d == 1)
-    _, ends = np.nonzero(d == -1)
-    keep = ends - starts >= length
-    return list(zip(rows[keep].tolist(), starts[keep].tolist(), ends[keep].tolist()))
+    step = max(1, length // 4)
+    some = mask[:, ::step]  # a run that long covers four of these columns one after the other
+    held = some[:, 3:] & some[:, 2:-1] & some[:, 1:-2] & some[:, :-3] if length >= 4 else some
+    rows = np.flatnonzero(held.any(axis=1))
+    padded = np.zeros((len(rows), mask.shape[1] + 2), bool)
+    padded[:, 1:-1] = mask[rows]
+    turns = np.flatnonzero(padded[:, 1:] != padded[:, :-1])  # where ink begins, where it ends, and so on
+    row, start = np.divmod(turns[::2], mask.shape[1] + 1)
+    size = turns[1::2] - turns[::2]
+    keep = size >= length
+    return list(zip(rows[row[keep]].tolist(), start[keep].tolist(), (start[keep] + size[keep]).tolist()))
 
 
 def strokes(mask: np.ndarray, length: int, thick: float, gap: int = 3) -> list[tuple[float, float, float]]:
     """Long runs on neighbouring rows that overlap, merged into ruled lines no thicker than `thick`: (position, start, end)."""
-    groups: list[list[float]] = []
+    groups: list[list[float]] = []  # kept in order of their last row, as a stable sort would leave them
     for row, start, end in sorted(runs(mask, length)):
         joined = False
-        for g in reversed(groups):
+        for i in range(len(groups) - 1, -1, -1):
+            g = groups[i]
             if row - g[4] > gap:
                 break
             if start < g[3] and end > g[2]:
+                last = g[4]
                 g[0] += row
                 g[1] += 1
                 g[2], g[3], g[4] = min(g[2], start), max(g[3], end), row
+                if last != row:  # its last row is now the latest: it goes just before the groups that already end on this row
+                    del groups[i]
+                    at = len(groups)
+                    while at > 0 and groups[at - 1][4] == row:
+                        at -= 1
+                    groups.insert(at, g)
                 joined = True
                 break
         if not joined:
             groups.append([row, 1, start, end, row, row])
-        groups.sort(key=lambda g: g[4])
     return [(g[0] / g[1], g[2], g[3]) for g in groups if g[4] - g[5] + 1 <= thick]
 
 
@@ -175,6 +187,19 @@ def averaged(a: np.ndarray, size: int) -> np.ndarray:
     return (total[:, size:] - total[:, :-size]).astype(np.float32) / size
 
 
+def upper_quarter(a: np.ndarray) -> np.floating:
+    """np.percentile(a, 75) of a 1-D array, from the two values it lies between (np.partition), interpolated as numpy does
+    (in the array's own type: the weight cast to it, from the far end when it is at least a half)."""
+    at = 0.75 * (len(a) - 1)
+    lo = int(at)
+    hi = min(lo + 1, len(a) - 1)
+    part = np.partition(a, [lo, hi]) if hi > lo else np.partition(a, lo)
+    t = a.dtype.type(at - lo)
+    below, above = part[lo], part[hi]
+    diff = above - below
+    return above - diff * (1 - t) if t >= 0.5 else below + diff * t
+
+
 def pale(gray: np.ndarray, body: float, found: list[tuple[float, float, float]], side: float) -> list[tuple[float, float, float]]:
     """Lines across too faint for `rules`: rows that are, all along, a little darker than the paper on both sides of them."""
     level = averaged(gray, max(9, int(PALE_RUN * body)))
@@ -186,13 +211,21 @@ def pale(gray: np.ndarray, body: float, found: list[tuple[float, float, float]],
     mask = contrast > max(PALE, PALE_NOISE * noise)
     mask[1:-1] |= mask[:-2] & mask[2:]
     out = []
+    near = None  # the mean of 5 pixels along each row of the whole page, made when a line first needs it
     for y, x0, x1 in strokes(mask, max(20, int(side * body)), max(6.0, PALE_THICK * body)):
         if any(abs(y - at) <= 0.3 * body and s <= x0 + 0.5 * body and e >= x1 - 0.5 * body for at, s, e in found):
             continue
-        r = max(range(max(0, int(y) - 1), min(len(gray), int(y) + 3)), key=lambda r: contrast[r, x0:x1].mean())
-        left = max(0, x0 - 2)  # the mean of 5 pixels reaches 2 beyond the line
-        around, line = beside[r, x0:x1], averaged(gray[max(0, r - 1):r + 2, left:x1 + 2], 5)[:, x0 - left:x1 - left].min(axis=0)
-        clear = around >= np.percentile(around, 75) - PALE_CLEAR
+        top = max(0, int(y) - 1)
+        r = top + int(np.argmax(contrast[top:min(len(gray), int(y) + 3), x0:x1].mean(axis=1)))
+        around = beside[r, x0:x1]
+        if 2 <= x0 and x1 + 2 <= gray.shape[1] and 1 <= r and r + 2 <= len(gray):  # away from the page's edges: the same means
+            if near is None:
+                near = averaged(gray, 5)
+            line = near[r - 1:r + 2, x0:x1].min(axis=0)
+        else:
+            left = max(0, x0 - 2)  # the mean of 5 pixels reaches 2 beyond the line
+            line = averaged(gray[max(0, r - 1):r + 2, left:x1 + 2], 5)[:, x0 - left:x1 - left].min(axis=0)
+        clear = around >= upper_quarter(around) - PALE_CLEAR
         least = 0.5 * float(contrast[r, x0:x1][clear].mean())
         if clear.mean() >= PALE_OPEN and float((around - line > least)[clear].mean()) >= PALE_EVEN:
             seen = np.maximum(level[r - step, x0:x1], level[r + step, x0:x1]) - line > least
@@ -476,6 +509,19 @@ def filled(text: list[list[str]], spans: dict[tuple[int, int], tuple[int, int]])
     hidden = {(r + i, c + j) for (r, c), (h, w) in spans.items() for i in range(h) for j in range(w) if i or j}
     shown = [t for r, row in enumerate(text) for c, t in enumerate(row) if (r, c) not in hidden]
     return sum(bool(t.strip()) for t in shown) / max(1, len(shown))
+
+
+def with_heading(grid: Grid, lines: list[Line]) -> bool:
+    """Whether the first row of a grid that holds words has them in most of its columns, as the heading of a form's table does."""
+    rows: dict[int, set[int]] = {}
+    for line in lines:
+        for w in line.words or [line]:
+            r = bisect_right(grid.ys, (w.box[1] + w.box[3]) / 2) - 1
+            c = bisect_right(grid.xs, (w.box[0] + w.box[2]) / 2) - 1
+            if 0 <= r < len(grid.ys) - 1 and 0 <= c < len(grid.xs) - 1 and any(x.isalpha() for x in w.text):
+                rows.setdefault(r, set()).add(c)
+    first = rows[min(rows)] if rows else ()
+    return len(first) >= max(HEADED[0], HEADED[1] * (len(grid.xs) - 1))
 
 
 def inside(line: Line, box: Box) -> bool:

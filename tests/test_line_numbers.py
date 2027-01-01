@@ -246,3 +246,69 @@ def test_pages_known_by_the_others_are_laid_out_again_in_processes(monkeypatch):
     assert [p.blocks[0].text for p in done] == ["first", " ".join(LIST), "first", " ".join(LIST)] and all(p.count for p in done)
     assert [p.over for p in done][1:] == [("first", "Intro"), None, ("first", "Intro")]
     assert sorted(begun[:2]) == [("look", 1, 2), ("look", 3, 4)] and sorted(begun[2:4]) == [("again", 2), ("again", 4)] and len(begun) == 6
+
+
+BOTH = TEXT * 3, (TEXT * 3)[::-1]
+
+
+def patent(marks, how="alone", texts=BOTH, step=20, apart=20):
+    """A page of two columns with the numbers in `marks` (of a line, or of its place in `apart` steps) between them, read by themselves, with
+    the end of the line on their left or with the beginning of the one on their right."""
+    lines, left = [], [line(t, 60, 200 + step * k, 14) for k, t in enumerate(texts[0])]
+    right = [line(t, 440, 200 + step * k, 14) for k, t in enumerate(texts[1])]
+    numbers = {k: line(text, 425 - 3.15 * len(text), 200 + apart * (k - 1), 14) for k, text in marks.items()}
+    for k, (a, b) in enumerate(zip(left, right), 1):
+        mark = numbers.get(k)
+        way = how if how != "mixed" else ("alone", "left", "right")[k // 5 % 3]
+        lines += [a, b] if mark is None else [a, mark, b] if way == "alone" else [together(a, mark), b] if way == "left" else [a, together(mark, b)]
+    return lines
+
+
+FIFTHS = {k: str(k) for k in range(5, 28, 5)}
+
+
+@pytest.mark.parametrize("how", ["alone", "left", "right", "mixed"])
+def test_numbers_between_the_columns_of_a_patent(how):
+    lines, numbers = counted(patent(FIFTHS, how), 850)
+    assert said(lines) == [t for row in zip(*BOTH) for t in row] and said(numbers.lines) == list(FIFTHS.values())
+    assert (numbers.side, numbers.step, numbers.first, numbers.last) == (1, 5, 5, 25)
+
+
+def test_some_of_them_read_wrong():
+    marks = FIFTHS | {10: "1O", 25: "2S"}
+    lines, numbers = counted(patent(marks, "mixed"), 850)
+    assert said(numbers.lines) == list(marks.values()) and len(lines) == 54
+
+
+def test_numbers_between_columns_that_count_no_lines():
+    given = {
+        "each row has one": patent({k: str(k) for k in range(1, 28)}),
+        "an axis with other steps": patent(FIFTHS, apart=14),
+        "two of them": patent({5: "5", 10: "10"}, texts=(TEXT, LIST)),
+        "amounts": patent({5: "15", 10: "5", 15: "40", 20: "10", 25: "35"}),
+    }
+    for name, lines in given.items():
+        assert counted(lines, 850) == (lines, None), name
+
+
+def test_a_last_page_with_one_number_between_its_columns():
+    last = patent({5: "5"}, "left", (TEXT[:6], TEXT[3:]))
+    assert counted(last, 850) == (last, None), "alone it could be anything"
+    done = of_document([(1, patent(FIFTHS, "mixed"), 850), (2, last, 850)])
+    assert [said(numbers.lines) for _, numbers in done] == [list(FIFTHS.values()), ["5"]] and len(done[1][0]) == 12
+    other = patent({4: "5"}, "left", (TEXT[:6], TEXT[3:]))
+    assert len(of_document([(1, patent(FIFTHS), 850), (2, other, 850)])[1][0]) == 12, "one number tells where the lines begin"
+
+
+def test_their_ink_goes_and_the_text_beside_them_stays():
+    lines = patent(FIFTHS, "mixed")
+    text, numbers = counted(lines, 850)
+    clean = without_ink(drawn(lines, False), text, numbers)
+    assert (np.asarray(clean) == np.asarray(drawn(text, False))).all()
+
+
+def test_a_superscript_between_the_columns_is_no_line_number_and_breaks_nothing():
+    """"²" counts as a digit to str.isdigit but not to int: a page with one where line numbers may stand must still be read."""
+    lines = [line(t, 40, 30 * k) for k, t in enumerate(TEXT * 2)] + [line(t, 640, 30 * k) for k, t in enumerate(TEXT * 2)] + [line("²", 600, 60, 12)]
+    out, count = counted(lines, 1200)
+    assert "²" in " ".join(l.text for l in out)

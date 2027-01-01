@@ -118,3 +118,16 @@ def test_small_regions_among_other_patches_are_dropped():
     boxes = [box for box, _ in lines_from_maps(scores, heights)]
     assert len(boxes) == 1
     assert boxes[0][0] < 4 * 3 < boxes[0][2]
+
+
+def test_text_height_ignores_a_textured_picture_patch():
+    """A patch as tall as it is wide (a pile of round crackers) must not set the page's text height (12-30 fault)."""
+    from samocr import detector as D
+    scores = np.zeros((120, 120), np.float32)
+    heights = np.zeros_like(scores)
+    scores[100:102, 10:110] = 1.0
+    heights[100:102, 10:110] = np.log(15.0)
+    scores[5:85, 5:85] = 1.0
+    heights[5:85, 5:85] = np.log(300.0)
+    assert abs(D.text_height(scores, heights, shaped=True) - 15.0 * D.STRIDE) < 1e-3
+    assert D.text_height(scores, heights) > 100 * D.STRIDE

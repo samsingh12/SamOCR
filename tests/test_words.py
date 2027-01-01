@@ -51,3 +51,54 @@ def test_points_of_a_sloping_line_image_land_on_its_corners():
     assert P.along(box, slope, margin, 0) == pytest.approx(corners[0], abs=0.01)
     assert P.along(box, slope, margin + 200 * np.hypot(1, slope), 1) == pytest.approx(corners[2], abs=0.01)
     assert P.along(box, 0.0, 10, 0.5) == (105, 110.0)
+
+
+def _extents_reference(glyphs, groups, step):
+    """extents as it was up to 0.1.12 (one pass over every word for each ink run): the faster search must give the same boxes."""
+    from samocr.words import REACH, ink_runs
+    centers = [glyphs.centers[g] for g in groups]
+    lo, hi = [float(c.min()) for c in centers], [float(c.max()) for c in centers]
+    got = [[np.inf, -np.inf] for _ in groups]
+
+    def take(j, a, b):
+        got[j][0], got[j][1] = min(got[j][0], a), max(got[j][1], b)
+
+    for s, e in ink_runs(glyphs.ink):
+        inside = {j: int(((c >= s) & (c < e)).sum()) for j, c in enumerate(centers)}
+        inside = {j: n for j, n in inside.items() if n}
+        if sum(n >= 2 for n in inside.values()) >= 2:
+            js = sorted(inside)
+            cuts = [s] + [(hi[a] + lo[b]) / 2 for a, b in zip(js, js[1:])] + [e]
+            for j, a, b in zip(js, cuts, cuts[1:]):
+                take(j, a, b)
+        elif inside:
+            mid = (s + e) / 2
+            take(max(inside, key=lambda j: (inside[j], -float(np.abs(centers[j] - mid).min()))), s, e)
+        elif groups:
+            gap = [max(lo[j] - e, s - hi[j], 0.0) for j in range(len(groups))]
+            j = int(np.argmin(gap))
+            if gap[j] <= REACH * step:
+                take(j, s, e)
+    out = [(a, b) if a < b else (max(0.0, lo[j] - step / 2), hi[j] + step / 2) for j, (a, b) in enumerate(got)]
+    for j in range(len(out) - 1):
+        (a, b), (c, d) = out[j], out[j + 1]
+        if b > c:
+            cut = (hi[j] + lo[j + 1]) / 2
+            out[j], out[j + 1] = (c if c <= lo[j] else a, cut), (cut, b if b >= hi[j + 1] else d)
+    return out
+
+
+def test_extents_same_as_before_on_random_lines():
+    from samocr.words import Glyphs, extents
+    rng = np.random.default_rng(7)
+    for _ in range(400):
+        n = int(rng.integers(1, 40))
+        text = "".join(rng.choice(list("ab c"), n))
+        centers = np.sort(rng.uniform(0, 600, n)).round(int(rng.integers(0, 2)))
+        ink = rng.random(640) < rng.uniform(0.05, 0.9)
+        g = Glyphs(text, centers, rng.random(n), ink)
+        letters = [k for k, ch in enumerate(text) if not ch.isspace()]
+        cut = sorted(rng.choice(len(letters) + 1, int(rng.integers(0, max(1, len(letters)))), replace=False).tolist()) if letters else []
+        groups = [letters[a:b] for a, b in zip([0] + cut, cut + [len(letters)]) if letters[a:b]]
+        step = float(rng.uniform(5, 20))
+        assert extents(g, groups, step) == _extents_reference(g, groups, step)

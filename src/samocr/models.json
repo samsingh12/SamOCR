@@ -5,11 +5,11 @@
  "char_counts.npz": "f309c3216f5cfb3647115dafa691f798ee946255fa653881a041907078606c66",
  "words.npz": "6c8e8718b4e69ff06adde95bc655fc361eb610d04d8f9eda274861c11071ba02",
  "edges.pt": "cf9af5ff87410db284c060ff2069df27f510f9f2b47abddb394dec8a518b8945",
- "recognizer_light.pt": "d3ccde0e161b44e6e7a3b89c16925abf220dccd860984ec2372eb375324c5b0e",
+ "recognizer_light.pt": "e2926baf477957484ee7f940bd61acd2b749fe66a2ed438ca950d9dc1ac6114f",
  "recognizer_large.pt": "eba984ae96dbe7b0150beb7c5ee0e26a1cf2ce513050ec656a887cb557ff6fb3",
  "recognizer_large_tall.pt": "717551764943742cd67f7c093fbdb33f300b1563830a73d3524dd87275200e61",
- "roles.pt": "bcf299b4f3986faa43e54cb1a69b1f304bb8178054b6fe4f0a01643816e15fff",
+ "roles.pt": "9694165f885c6a21eb5ff3b1fb97b5a2102bc4b5e7672b94ee8ff74f86bde4bd",
  "tables.pt": "df099a9cf97e94619072d7d615eb8e272bdc00760b56ba0c5ab02575d04c44ec",
- "lines.pt": "91f715ecbc87feccd890d69b7a20e04a3e1196fdbcaee72b77141734ff00d0e6",
+ "lines.pt": "e41aa6f41aad497a541c9c63dcc36e9aed5a14b4d722d52bcea7974f332f20f4",
  "detector_photo.pt": "de2e37e39e172d2fd8bd9ff839aad0464ba19e042c1a192c9b8fe39112fa06ba"
 }

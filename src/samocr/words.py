@@ -63,9 +63,20 @@ def extents(glyphs: Glyphs, groups: list[list[int]], step: float) -> list[tuple[
     def take(j: int, a: float, b: float) -> None:
         got[j][0], got[j][1] = min(got[j][0], a), max(got[j][1], b)
 
+    # the letters of all words in one sorted array: each ink run finds the letters inside it by two binary searches instead of a
+    # pass over every word (the same counts, in the same word order, as testing each word's letters)
+    flat = np.concatenate(centers) if centers else np.zeros(0)
+    owner = np.repeat(np.arange(len(centers)), [len(c) for c in centers])
+    order = np.argsort(flat, kind="stable")
+    flat, owner = flat[order], owner[order]
+    lo_a, hi_a = np.array(lo, float), np.array(hi, float)
     for s, e in ink_runs(glyphs.ink):
-        inside = {j: int(((c >= s) & (c < e)).sum()) for j, c in enumerate(centers)}
-        inside = {j: n for j, n in inside.items() if n}
+        i0, i1 = int(np.searchsorted(flat, s, "left")), int(np.searchsorted(flat, e, "left"))
+        if i1 > i0:
+            js, ns = np.unique(owner[i0:i1], return_counts=True)
+            inside = dict(zip(js.tolist(), ns.tolist()))
+        else:
+            inside = {}
         if sum(n >= 2 for n in inside.values()) >= 2:
             js = sorted(inside)
             cuts = [s] + [(hi[a] + lo[b]) / 2 for a, b in zip(js, js[1:])] + [e]
@@ -75,7 +86,7 @@ def extents(glyphs: Glyphs, groups: list[list[int]], step: float) -> list[tuple[
             mid = (s + e) / 2
             take(max(inside, key=lambda j: (inside[j], -float(np.abs(centers[j] - mid).min()))), s, e)
         elif groups:
-            gap = [max(lo[j] - e, s - hi[j], 0.0) for j in range(len(groups))]
+            gap = np.maximum(np.maximum(lo_a - e, s - hi_a), 0.0)
             j = int(np.argmin(gap))
             if gap[j] <= REACH * step:
                 take(j, s, e)

@@ -24,6 +24,7 @@ STRIDE = 4
 TILT_SPAN = 6
 TILT_EVIDENCE = 0.55
 DRIFT = 0.3
+LINE_SHAPE = 1.0
 
 Box = tuple[float, float, float, float]
 
@@ -212,8 +213,29 @@ def score_maps(model: LineDetector, page: np.ndarray, scale: float = TRAIN_SCALE
     return scores, out[1].numpy()[:rows, :cols], factor
 
 
-def text_height(scores: np.ndarray, heights: np.ndarray, threshold: float = THRESHOLD) -> float:
-    found = heights[scores >= threshold]
+def line_shaped(scores: np.ndarray, heights: np.ndarray, threshold: float = THRESHOLD, shape: float = LINE_SHAPE) -> np.ndarray:
+    """The marked points that belong to patches at least `shape` times as wide as their own text height.
+
+    A textured picture (a pile of round crackers, a woven cloth) can light up as one patch about as tall as it is wide;
+    left in, its many points would set the page's text height and shrink the page until real lines vanish."""
+    mask = scores >= threshold
+    keep = np.zeros_like(mask)
+    for x0, y0, x1, y1, *_ in components(mask):
+        region = mask[y0:y1 + 1, x0:x1 + 1]
+        height = float(np.exp(np.median(heights[y0:y1 + 1, x0:x1 + 1][region])))
+        if x1 - x0 + 1 >= shape * height:
+            keep[y0:y1 + 1, x0:x1 + 1] |= region
+    return keep
+
+
+def text_height(scores: np.ndarray, heights: np.ndarray, threshold: float = THRESHOLD, shaped: bool = False) -> float:
+    """The page's usual text height in map pixels times STRIDE; with `shaped`, from line-shaped patches where there are any."""
+    mask = scores >= threshold
+    if shaped:
+        kept = line_shaped(scores, heights, threshold)
+        if kept.sum() >= 2:
+            mask = kept
+    found = heights[mask]
     return float(np.exp(np.median(found))) * STRIDE if len(found) >= 2 else 0.0
 
 
